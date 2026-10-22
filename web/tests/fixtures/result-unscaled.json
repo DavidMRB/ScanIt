@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "scan_id": "scan-fixture",
+  "capture_method": "photogrammetry",
+  "scale_source": "unscaled",
+  "calibration_status": "UNCALIBRATED",
+  "processing_status": "COMPLETED",
+  "publication_status": "PUBLISHED",
+  "metric_status": "unscaled",
+  "warnings": [
+    {
+      "code": "REFERENCE_DEFERRED",
+      "message": "El usuario eligi\u00f3 'Hacerlo despu\u00e9s'.",
+      "source": "scale"
+    }
+  ],
+  "provenance": {
+    "reconstruction": "colmap_sfm",
+    "cloud_source": "sparse"
+  },
+  "spatial_result": {
+    "coordinate_system": {
+      "name": "scanit-right-handed-y-up",
+      "unit": "arbitrary_unit"
+    }
+  },
+  "model": {
+    "format": "glb",
+    "storage_key": "scans/scan-fixture/model.glb"
+  }
+}

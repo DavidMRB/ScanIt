@@ -77,3 +77,20 @@ parcial, el arranque falla con `R2_CONFIG_INCOMPLETE`.
 Nunca guardes las claves en el repositorio, en la app iOS ni en el visor. Mantén el
 acceso público del bucket desactivado. Pasos y comprobaciones pendientes con
 Cloudflare real en `docs/tasks/012b-r2-migration.md`. Sin verificar contra R2 real.
+
+## Visor web (Task 013)
+
+El visor vive en `web/` (Vite, Three.js, Vitest, Playwright) y necesita **Node ≥ 22.22**.
+En WSL2 sin `sudo` se instaló Node en `~/.local/node` desde el tarball oficial
+(`https://nodejs.org/dist/latest-v22.x/`) y se añadió `~/.local/node/bin` al `PATH`.
+
+```bash
+cd web && npm install
+npm test                    # unitarias e integración (jsdom, sin WebGL)
+npx playwright install chromium && npm run test:e2e    # Chromium real con WebGL
+```
+
+Chromium en WSL2 necesita librerías del sistema (`libnss3`, `libnspr4`, `libasound2`).
+Con `sudo`: `sudo npx playwright install-deps chromium`. Sin `sudo` se extrajeron con
+`apt-get download` + `dpkg -x` a `~/.local/chromelibs` y se exportó `LD_LIBRARY_PATH`
+al ejecutar los E2E. El backend para el visor y su configuración están en `web/README.md`.

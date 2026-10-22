@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
 from . import aruco, reference_check
@@ -388,5 +389,12 @@ def create_app(settings: Settings | None = None, storage: StorageBackend | None 
     app.state.storage = storage if storage is not None else storage_from_settings(settings)
     app.state.store = JobStore(settings.db_path, settings.max_job_log_chars)
     install_error_handlers(app)
+    if settings.viewer_origins:
+        # El visor web (otro origen) consulta `GET /models` desde el navegador. Solo
+        # lectura y solo desde los orígenes configurados; nunca `*` ni credenciales.
+        if any("*" in origin for origin in settings.viewer_origins):
+            raise ValueError("SCANIT_VIEWER_ORIGINS no admite comodines.")
+        app.add_middleware(CORSMiddleware, allow_origins=list(settings.viewer_origins), allow_methods=["GET"],
+                           allow_headers=[], allow_credentials=False, max_age=settings.cors_max_age_seconds)
     app.include_router(router)
     return app

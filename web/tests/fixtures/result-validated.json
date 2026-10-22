@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "scan_id": "scan-fixture",
+  "capture_method": "photogrammetry",
+  "scale_source": "aruco_scan",
+  "calibration_status": "VALIDATED",
+  "processing_status": "COMPLETED",
+  "publication_status": "PUBLISHED",
+  "metric_status": "validated",
+  "warnings": [],
+  "provenance": {
+    "reconstruction": "colmap_sfm",
+    "cloud_source": "sparse"
+  },
+  "spatial_result": {
+    "coordinate_system": {
+      "name": "scanit-right-handed-y-up",
+      "unit": "m"
+    }
+  },
+  "model": {
+    "format": "glb",
+    "storage_key": "scans/scan-fixture/model.glb"
+  }
+}

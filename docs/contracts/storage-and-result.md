@@ -82,3 +82,13 @@ backend no tiene R2 configurado, responde `503 STORAGE_NOT_CONFIGURED`. Si la
 publicación falló, `publication_status = "FAILED"`, no hay `url` y
 `publication_error` (`error_code`, `message`) describe el motivo. Las URLs dan acceso a
 interiores de viviendas: no se registran ni se comparten.
+
+### Consumo por el visor web (Task 013)
+
+El visor llama a `GET /scans/{scan_id}/models` desde el navegador, es decir, desde
+otro origen: el backend responde con CORS solo de lectura (`GET`) para los orígenes de
+`SCANIT_VIEWER_ORIGINS`, nunca `*` ni credenciales. Con esa respuesta, el visor descarga
+cada artefacto con su `url` (sin cookies), comprueba `size_bytes` y `sha256`, y si la
+descarga falla por caducidad (401/403) vuelve a llamar a `GET /models` para obtener URLs
+nuevas y reintenta una vez. El bucket debe tener también CORS (`GET`/`HEAD`) para el
+origen del visor.
