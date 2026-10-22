@@ -161,10 +161,10 @@ def test_job_queued_then_picked_up_by_worker_and_fails_explicitly(client, settin
     client.put(f"/scans/{scan_id}/metric-reference", json={"decision": "defer_reference"})
     upload(client, scan_id, ["frame-000001", "frame-000002"])
 
-    r = client.post(f"/scans/{scan_id}/process", json={"parameters": {"max_image_size": 1600}})
+    r = client.post(f"/scans/{scan_id}/process", json={"parameters": {"sfm_max_image_size": 1600}})
     assert r.status_code == 202
     job = r.json()
-    assert job["processing_status"] == "QUEUED" and job["parameters"] == {"max_image_size": 1600}
+    assert job["processing_status"] == "QUEUED" and job["parameters"] == {"sfm_max_image_size": 1600}
     assert client.post(f"/scans/{scan_id}/process").json()["error_code"] == "JOB_ALREADY_EXISTS"
     assert upload(client, scan_id, ["frame-000003"]).json()["error_code"] == "SCAN_LOCKED"
 

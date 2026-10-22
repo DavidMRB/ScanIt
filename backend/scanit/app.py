@@ -15,6 +15,7 @@ from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
 from pydantic import ValidationError
 
 from . import aruco, reference_check
+from .colmap import validate_job_parameters
 from .config import Settings
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .schemas import (
@@ -291,7 +292,12 @@ def process_scan(scan_id: str, request: Request, body: ProcessRequest | None = N
     if count < settings.min_process_frames:
         raise conflict("INSUFFICIENT_FRAMES", "Faltan frames para procesar.",
                        {"frame_count": count, "min_frames": settings.min_process_frames})
-    job = store.create_job(scan_id, (body or ProcessRequest()).parameters)
+    parameters = (body or ProcessRequest()).parameters
+    try:
+        validate_job_parameters(parameters)
+    except ValueError as exc:
+        raise bad_request("INVALID_JOB_PARAMETERS", str(exc)) from exc
+    job = store.create_job(scan_id, parameters)
     if job is None:
         raise conflict("JOB_ALREADY_EXISTS", "El escaneo ya tiene un job activo o completado.")
     logger.info("Job %s creado para %s", job["job_id"], scan_id)

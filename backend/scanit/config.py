@@ -38,6 +38,29 @@ class Settings:
     max_marker_position_rms_m: float = 0.10
     max_separation_relative_difference: float = 0.15
 
+    # COLMAP (Task 008). Perfil inicial conservador para 4 GB de VRAM. La build
+    # instalada es "without CUDA": MVS exige una build con CUDA (ver MVS_CUDA_UNAVAILABLE).
+    colmap_binary: str = "colmap"
+    colmap_use_gpu: bool = False        # SIFT/matching en GPU; requiere build con CUDA
+    colmap_gpu_index: int = 0
+    colmap_num_threads: int = -1
+    sfm_max_image_size: int = 1600
+    sfm_max_num_features: int = 8192
+    sfm_matcher: str = "exhaustive"     # "exhaustive" | "sequential"
+    sfm_sequential_overlap: int = 10
+    # Validación de imágenes registradas tras el SfM.
+    min_registered_images: int = 10
+    min_registered_ratio: float = 0.6
+    mvs_enabled: bool = True
+    mvs_max_image_size: int = 1000
+    mvs_max_num_src_images: int = 8
+    mvs_geom_consistency: bool = True
+    # Ante falta de memoria de GPU se reduce `mvs_max_image_size` a la mitad
+    # (nunca por debajo del mínimo) hasta `mvs_oom_retries` veces; luego falla.
+    mvs_oom_retries: int = 2
+    mvs_min_image_size: int = 400
+    colmap_stage_timeout_seconds: float = 3600.0
+
     # Worker
     worker_poll_seconds: float = 1.0
     max_job_log_chars: int = 20000

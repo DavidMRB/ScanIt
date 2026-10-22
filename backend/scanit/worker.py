@@ -14,18 +14,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .colmap import ColmapParams, reconstruct
 from .config import Settings
+from .pipeline_error import PipelineError
 from .statuses import ProcessingStatus
 from .store import JobStore
 
 logger = logging.getLogger("scanit.worker")
-
-
-class PipelineError(Exception):
-    def __init__(self, error_code: str, message: str):
-        super().__init__(message)
-        self.error_code = error_code
-        self.message = message
 
 
 @dataclass
@@ -55,6 +50,23 @@ Pipeline = Callable[[JobContext], None]
 def unimplemented_pipeline(ctx: JobContext) -> None:
     raise PipelineError("PIPELINE_NOT_IMPLEMENTED",
                         "El pipeline de reconstrucción aún no está implementado (Tasks 008-011).")
+
+
+def colmap_pipeline(ctx: JobContext) -> None:
+    """Reconstrucción COLMAP (Task 008). Las etapas posteriores (escala 006c,
+    Open3D 009, mediciones 010, GLB 011) aún no existen, así que el job termina
+    en `FAILED` explícito tras reconstruir; los artefactos quedan en disco."""
+    params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
+    frames = ctx.store.frame_metadata(ctx.job["scan_id"])
+    workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
+    ctx.set_status(ProcessingStatus.RECONSTRUCTING, "sfm")
+    reconstruct(workspace, ctx.scan_dir / "frames", frames, params, ctx.log,
+                on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage))
+    ctx.log(f"Reconstrucción COLMAP completada en {workspace}")
+    raise PipelineError(
+        "PIPELINE_NOT_IMPLEMENTED",
+        "Reconstrucción COLMAP completada; las etapas posteriores (escala 006c, Open3D 009, "
+        "mediciones 010, GLB 011) aún no están implementadas.")
 
 
 def run_once(store: JobStore, settings: Settings, pipeline: Pipeline) -> bool:
@@ -96,7 +108,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _stop)
     logger.info("Worker iniciado; datos en %s", settings.data_dir)
     while not stop:
-        if not run_once(store, settings, unimplemented_pipeline):
+        if not run_once(store, settings, colmap_pipeline):
             time.sleep(settings.worker_poll_seconds)
 
 
