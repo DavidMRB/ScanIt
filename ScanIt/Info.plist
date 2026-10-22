@@ -4,5 +4,17 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>ScanIt usa la cámara para capturar la habitación y generar su modelo 3D.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>ScanIt envía los frames al backend de procesamiento en tu red local.</string>
+	<!-- Solo desarrollo: permite HTTP hacia direcciones de la red local (IP privada o .local). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<!-- URL del backend en la red local, p. ej. http://192.168.1.50:8000 (no localhost: el iPhone
+	     no alcanza el localhost de WSL). Vacía = la app muestra "Falta SCANIT_API_BASE_URL". -->
+	<key>SCANIT_API_BASE_URL</key>
+	<string></string>
 </dict>
 </plist>

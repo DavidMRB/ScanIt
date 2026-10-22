@@ -1,7 +1,7 @@
 import Foundation
 
 /// Cuerpo de error del backend (`docs/contracts/api.md`).
-struct APIErrorBody: Decodable, Sendable {
+struct APIErrorBody: Decodable, Sendable, Equatable {
     let errorCode: String
     let message: String
 }
@@ -17,8 +17,9 @@ enum ScanItAPIError: Error, Sendable {
 
 /// Cliente REST del backend local. La URL base se inyecta o se lee de la clave
 /// `SCANIT_API_BASE_URL` del Info.plist (nombre tomado de `docs/contracts/api.md`).
-/// La clave no está definida todavía: su valor se fijará en la Task 007. Los
-/// endpoints se implementan en las tasks 006d y 007.
+/// La clave existe en el Info.plist con valor vacío: hay que fijarla a la
+/// dirección del backend en la red local (Task 006d). Los endpoints están en
+/// `ScanItAPIEndpoints.swift` y `ReferenceCheckAPI.swift`.
 struct ScanItAPIClient: Sendable {
     let baseURL: URL
 

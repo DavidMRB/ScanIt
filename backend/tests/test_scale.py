@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from scanit.app import create_app
 from scanit.config import Settings
 from scanit.scale import estimate_scale, quaternion_to_rotation, triangulate_marker
+from scanit.statuses import CalibrationStatus as C
 from scanit.store import JobStore
 from scanit.worker import JobContext, scale_stage
 
@@ -188,6 +189,28 @@ def test_stage_with_deferred_reference_is_unscaled(client, settings):
     assert result["scale_factor"] is None and codes(result) == {"REFERENCE_DEFERRED"}
     scan = client.get(f"/scans/{scan_id}").json()
     assert (scan["scale_source"], scan["metric_status"]) == ("unscaled", "unscaled")
+
+
+def test_stage_after_failed_precheck_is_never_validated(client, settings):
+    # El usuario continuó tras una comprobación previa insuficiente: aunque la
+    # escala sea consistente, queda aproximada y con un motivo explícito.
+    scan_id = make_scan(client, WIDE)
+    store = JobStore(settings.db_path)
+    store.save_reference_check(scan_id, "scanit-v1", [], [], {"sufficient": False, "reasons": []}, C.UNCALIBRATED)
+    _, result, _ = run_stage(client, settings, scan_id)
+    assert "PRECHECK_INSUFFICIENT" in codes(result)
+    assert (result["scale_source"], result["calibration_status"], result["metric_status"]) == \
+        ("aruco_scan", "REFERENCE_DETECTED", "approximate")
+    assert result["scale_factor"] == pytest.approx(1 / S, rel=0.03)
+    scan = client.get(f"/scans/{scan_id}").json()
+    assert scan["metric_status"] == "approximate"
+
+
+def test_stage_after_sufficient_precheck_can_be_validated(client, settings):
+    scan_id = make_scan(client, WIDE)
+    client.post(f"/scans/{scan_id}/metric-reference/check")        # suficiente: REFERENCE_DETECTED
+    _, result, _ = run_stage(client, settings, scan_id)
+    assert result["metric_status"] == "validated" and "PRECHECK_INSUFFICIENT" not in codes(result)
 
 
 def test_stage_without_poses_fails_explicitly(client, settings):

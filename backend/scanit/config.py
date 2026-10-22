@@ -102,6 +102,18 @@ class Settings:
     worker_poll_seconds: float = 1.0
     max_job_log_chars: int = 20000
 
+    # Firebase Storage (Task 012). Todo viene del entorno; nada sensible se
+    # escribe aquí ni en el repositorio. Sin bucket, la publicación queda
+    # desactivada de forma explícita (`publication_status = NOT_PUBLISHED`).
+    firebase_bucket: str = ""                    # SCANIT_FIREBASE_BUCKET
+    # Ruta a la cuenta de servicio, FUERA del repositorio: SCANIT_FIREBASE_CREDENTIALS
+    # (o la estándar GOOGLE_APPLICATION_CREDENTIALS). Es una ruta, nunca el contenido.
+    firebase_credentials_path: str = ""
+    # Orígenes del visor web que pueden leer el bucket (CORS): SCANIT_VIEWER_ORIGINS, separados por comas.
+    viewer_origins: tuple[str, ...] = ()
+    cors_max_age_seconds: int = 3600
+    upload_timeout_seconds: float = 120.0
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "scanit.sqlite3"
@@ -112,6 +124,19 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         """`SCANIT_DATA_DIR` cambia el directorio de datos. El host/puerto se
-        fijan al lanzar uvicorn; nunca se expone a Internet."""
-        data_dir = os.environ.get("SCANIT_DATA_DIR")
-        return cls(data_dir=Path(data_dir)) if data_dir else cls()
+        fijan al lanzar uvicorn; nunca se expone a Internet. La configuración de
+        Firebase se lee de variables de entorno (ver los campos `firebase_*`)."""
+        overrides: dict[str, object] = {}
+        if data_dir := os.environ.get("SCANIT_DATA_DIR"):
+            overrides["data_dir"] = Path(data_dir)
+        if bucket := os.environ.get("SCANIT_FIREBASE_BUCKET", "").strip():
+            overrides["firebase_bucket"] = bucket
+        credentials = (os.environ.get("SCANIT_FIREBASE_CREDENTIALS")
+                       or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+        if credentials:
+            overrides["firebase_credentials_path"] = credentials
+        origins = tuple(o.strip().rstrip("/") for o in os.environ.get("SCANIT_VIEWER_ORIGINS", "").split(",")
+                        if o.strip())
+        if origins:
+            overrides["viewer_origins"] = origins
+        return cls(**overrides)  # type: ignore[arg-type]

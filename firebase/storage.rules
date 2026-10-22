@@ -1,0 +1,18 @@
+rules_version = '2';
+
+// ScanIt (Task 012). Los clientes (app iOS, visor web) NO acceden con el SDK de
+// Firebase: ninguna lectura ni escritura directa está permitida.
+//
+//  - Escritura: solo el backend, con su cuenta de servicio (el SDK de
+//    administración ignora estas reglas).
+//  - Lectura: mediante la URL de descarga de cada archivo, que lleva un token
+//    aleatorio (`firebaseStorageDownloadTokens`) y no depende de estas reglas.
+//    Quien tenga el enlace puede leer; nadie puede listar el bucket. Los
+//    modelos contienen interiores de viviendas: no se publican los enlaces.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

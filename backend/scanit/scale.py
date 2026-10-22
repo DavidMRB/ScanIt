@@ -122,6 +122,23 @@ def triangulate_marker(views: list[dict[str, Any]], camera_params: list[float],
     return None
 
 
+def cap_after_failed_precheck(result: dict[str, Any]) -> dict[str, Any]:
+    """Si el usuario continuó tras una comprobación previa insuficiente (app iOS,
+    Task 006d), la escala nunca queda `VALIDATED`: se rebaja a
+    `REFERENCE_DETECTED` (aproximada) con un motivo explícito. Los demás estados
+    no cambian."""
+    if result["calibration_status"] != CalibrationStatus.VALIDATED.value:
+        return result
+    source, status = ScaleSource(result["scale_source"]), CalibrationStatus.REFERENCE_DETECTED
+    result = dict(result)
+    result.update(calibration_status=status.value, metric_status=derive_metric_status(source, status).value,
+                  reasons=[*result["reasons"], _reason(
+                      "PRECHECK_INSUFFICIENT",
+                      "La comprobación previa de la referencia fue insuficiente y se continuó igualmente; "
+                      "la escala no se considera validada.")])
+    return result
+
+
 def unscaled_result(scan_id: str, calibration_status: CalibrationStatus,
                     reasons: list[dict[str, Any]]) -> dict[str, Any]:
     return _result(scan_id, ScaleSource.UNSCALED, calibration_status, None, reasons, [], None, None)

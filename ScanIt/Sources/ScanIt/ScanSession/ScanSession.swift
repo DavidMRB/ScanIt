@@ -32,6 +32,21 @@ final class ScanSession {
         phase = ScanPhase.allCases[index + 1]
     }
 
+    /// Salta hacia delante a `target`; nunca retrocede (el flujo de envío puede
+    /// avanzar varias fases seguidas, p. ej. una reanudación).
+    func move(to target: ScanPhase) {
+        let all = ScanPhase.allCases
+        guard let current = all.firstIndex(of: phase), let next = all.firstIndex(of: target),
+              next > current else { return }
+        phase = target
+    }
+
+    /// Vuelve a la captura guiada conservando la decisión sobre la referencia.
+    func restartCapture() {
+        phase = .guidedCapture
+        scanID = nil
+    }
+
     func reset() {
         phase = .start
         scanID = nil

@@ -2,38 +2,86 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var session = ScanSession()
+    @State private var flow = ScanProcessingFlow()
     #if os(iOS)
     @State private var capture = ARFrameCapture()
     #endif
 
     var body: some View {
-        switch session.phase {
-        case .start:
-            VStack(spacing: 16) {
-                Text("ScanIt").font(.largeTitle)
-                Button("Nuevo escaneo") { session.advance() }
-                    .buttonStyle(.borderedProminent)
-            }
-            .padding()
-        case .metricReference:
-            MetricReferenceView(reference: session.metricReference) { session.advance() }
-        case .guidedCapture:
-            VStack(spacing: 16) {
-                ReferenceCaptureNotice(decision: session.metricReference.decision)
+        Group {
+            switch session.phase {
+            case .start:
+                VStack(spacing: 16) {
+                    Text("ScanIt").font(.largeTitle)
+                    Button("Nuevo escaneo") { session.advance() }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding()
+            case .metricReference:
+                MetricReferenceView(reference: session.metricReference) { session.advance() }
+            case .guidedCapture:
+                VStack(spacing: 16) {
+                    ReferenceCaptureNotice(decision: session.metricReference.decision)
+                    #if os(iOS)
+                    captureGuidedPanel
+                    #endif
+                }
+                .padding()
+            case .review:
                 #if os(iOS)
-                captureGuidedPanel
+                ReviewView(frames: capture.acceptedFrames, decision: session.metricReference.decision,
+                           onConfirm: submit, onDiscard: repeatCapture)
+                #else
+                EmptyView()
                 #endif
+            case .upload:
+                UploadView(flow: flow, onRepeatCapture: repeatCapture)
+            case .processing:
+                ProcessingView(flow: flow, onRepeatCapture: repeatCapture)
+            case .result:
+                ResultView(flow: flow, onFinish: restart)
             }
-            .padding()
-        default:
-            // Revisión, subida, procesamiento y resultado: tasks 006d en adelante.
-            Text(session.phase.rawValue).padding()
+        }
+        // En el contenedor (no en cada vista) para no perder cambios de etapa
+        // que ocurran justo al cambiar de fase.
+        .onChange(of: flow.step) { _, step in advanceSession(for: step) }
+    }
+
+    #if os(iOS)
+    /// Confirma la revisión: sube los frames aceptados y sigue el job.
+    private func submit() {
+        flow.start(frames: capture.acceptedFrames, reference: session.metricReference)
+        session.move(to: .upload)
+    }
+    #endif
+
+    /// Repite el recorrido conservando la referencia elegida. Un escaneo ya
+    /// creado en el backend queda huérfano: el mundo de ARKit se reinicia en
+    /// cada sesión, así que el recorrido nuevo necesita un `scan_id` nuevo.
+    private func repeatCapture() {
+        flow.reset()
+        session.restartCapture()
+    }
+
+    /// Vuelve al inicio con un escaneo completamente nuevo.
+    private func restart() {
+        flow.reset()
+        session.reset()
+    }
+
+    /// Mantiene la fase de UX sincronizada con la etapa del flujo de envío:
+    /// subida → procesamiento → resultado.
+    private func advanceSession(for step: FlowStep) {
+        switch step {
+        case .startingJob, .processing: session.move(to: .processing)
+        case .finished: session.move(to: .result)
+        default: break
         }
     }
 
     #if os(iOS)
-    /// Captura guiada provisional (Task 005); la navegación entre fases y la
-    /// revisión llegan con las tasks de integración.
+    /// Captura guiada (Task 005). "Revisar y enviar" pasa a la revisión (006d)
+    /// solo con la cobertura heurística suficiente.
     private var captureGuidedPanel: some View {
         let g = capture.guidance.snapshot
         return VStack(spacing: 8) {
@@ -60,6 +108,10 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            if !capture.isRunning && g.canFinish {
+                Button("Revisar y enviar") { session.advance() }
+                    .buttonStyle(.bordered)
+            }
         }
         .font(.footnote.monospaced())
     }

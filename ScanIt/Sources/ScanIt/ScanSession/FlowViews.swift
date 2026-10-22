@@ -1,0 +1,211 @@
+import SwiftUI
+
+/// Subida (fase `upload`): comprobación previa de la referencia y envío por
+/// lotes. Un fallo de red permite reanudar sin duplicar frames.
+struct UploadView: View {
+    let flow: ScanProcessingFlow
+    let onRepeatCapture: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Subida").font(.title2)
+            switch flow.step {
+            case .referenceReview(let result):
+                ReferenceCheckResultView(result: result)
+                Text("Los marcadores no aparecieron lo suficiente. Lo recomendable es repetir el recorrido; si continúas, el modelo se generará sin escala validada.")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                Button("Repetir el recorrido", action: onRepeatCapture)
+                    .buttonStyle(.borderedProminent)
+                Button("Continuar sin escala validada") { flow.continueWithoutValidatedReference() }
+                    .buttonStyle(.bordered)
+            case .failed(let failure):
+                FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
+            default:
+                ProgressView(value: Double(flow.uploadedCount), total: Double(max(flow.totalCount, 1)))
+                Text(stepText)
+                Text("Frames subidos: \(flow.uploadedCount) de \(flow.totalCount)")
+                    .font(.footnote.monospaced())
+                if let result = flow.checkResult, result.sufficient {
+                    Text("Referencia suficiente: \(result.framesWithDetections) frames con marcadores.")
+                        .font(.footnote)
+                }
+            }
+        }
+        .padding()
+    }
+
+    private var stepText: String {
+        switch flow.step {
+        case .preparing: return "Creando el escaneo en el backend…"
+        case .uploadingCheckSubset: return "Subiendo frames para comprobar la referencia…"
+        case .uploading: return "Subiendo frames…"
+        case .startingJob: return "Creando el job de procesamiento…"
+        default: return ""
+        }
+    }
+}
+
+/// Procesamiento en el backend (fase `processing`). Distingue la subida (ya
+/// terminada) del trabajo del backend y de la publicación.
+struct ProcessingView: View {
+    let flow: ScanProcessingFlow
+    let onRepeatCapture: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Procesamiento").font(.title2)
+            Text("Subida completada. El backend reconstruye el modelo; puede tardar varios minutos.")
+                .font(.footnote)
+            if case .failed(let failure) = flow.step {
+                FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
+                if let log = flow.job?.log, !log.isEmpty {
+                    ScrollView { Text(String(log.suffix(1500))).font(.caption2.monospaced()) }
+                        .frame(maxHeight: 160)
+                }
+            } else {
+                ProgressView()
+                Text(flow.job.map { $0.processingStatus.displayLabel } ?? "Esperando al backend…")
+                if let stage = flow.job?.stage {
+                    Text("Etapa: \(stage)").font(.footnote.monospaced())
+                }
+            }
+        }
+        .padding()
+    }
+}
+
+/// Error explícito con las acciones que correspondan.
+struct FlowFailureView: View {
+    let failure: FlowFailure
+    let onRetry: () -> Void
+    let onRepeatCapture: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Error").font(.headline).foregroundStyle(.red)
+            Text(failure.message)
+            if failure.retryable {
+                Button("Reintentar (reanuda la subida)", action: onRetry)
+                    .buttonStyle(.borderedProminent)
+            }
+            Button("Empezar de nuevo", action: onRepeatCapture)
+                .buttonStyle(.bordered)
+        }
+    }
+}
+
+/// Resultado (fase `result`): estado métrico, publicación y mediciones con su
+/// etiqueta. Una escala no validada nunca se presenta como validada.
+struct ResultView: View {
+    let flow: ScanProcessingFlow
+    let onFinish: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Resultado").font(.title2)
+                if let response = flow.measurements {
+                    MetricStatusBadge(status: response.metricStatus, calibration: response.calibrationStatus)
+                    if let check = flow.checkResult, !check.sufficient {
+                        Text("Continuaste tras una comprobación previa insuficiente: la escala no se considera validada.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                    if let models = flow.models {
+                        Text("Publicación: \(Self.publicationText(models.publicationStatus))")
+                            .font(.footnote)
+                    }
+                    if response.measurements.isEmpty {
+                        Text("El backend no devolvió mediciones.").foregroundStyle(.secondary)
+                    }
+                    ForEach(response.measurements, id: \.measurementId) { MeasurementRow(measurement: $0) }
+                } else {
+                    Text("Sin resultado disponible.").foregroundStyle(.secondary)
+                }
+                Text("El modelo 3D se cargará desde Firebase Storage con el visor (Tasks 012-014).")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Nuevo escaneo", action: onFinish)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding()
+        }
+    }
+
+    private static func publicationText(_ status: PublicationStatus) -> String {
+        switch status {
+        case .notPublished: return "sin publicar"
+        case .published: return "publicado"
+        case .failed: return "falló la publicación"
+        }
+    }
+}
+
+struct MetricStatusBadge: View {
+    let status: MetricStatus
+    let calibration: CalibrationStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(status.displayLabel)
+                .font(.headline)
+                .foregroundStyle(color)
+            switch status {
+            case .validated:
+                Text("La referencia cumplió los criterios de consistencia. Esto no demuestra la precisión: compárala con medidas reales.")
+                    .font(.footnote)
+            case .approximate:
+                Text("Hay una escala calculable, pero no cumplió todos los criterios de validación.")
+                    .font(.footnote)
+            case .unscaled:
+                Text(calibration == .invalid
+                     ? "La referencia se declaró inválida: las medidas no tienen escala."
+                     : "No hay escala métrica: las medidas están en unidades arbitrarias.")
+                    .font(.footnote)
+            }
+        }
+    }
+
+    private var color: Color {
+        switch status {
+        case .validated: return .green
+        case .approximate: return .orange
+        case .unscaled: return .red
+        }
+    }
+}
+
+struct MeasurementRow: View {
+    let measurement: Measurement
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(measurement.label)
+            Text(valueText).font(.callout.monospaced())
+            Text("\(measurement.metricStatus.displayLabel) · confianza \(measurement.confidence)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let absolute = measurement.absoluteErrorM, let relative = measurement.relativeErrorPercent,
+               let real = measurement.mReal {
+                Text(String(format: "M_real %.3f m · error %.3f m (%.2f %%)", real, absolute, relative))
+                    .font(.caption)
+            } else if measurement.mReal != nil {
+                Text("M_real registrada; el error no se puede calcular sin escala métrica.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            ForEach(measurement.warnings, id: \.code) {
+                Text("• \($0.message)").font(.caption2).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var valueText: String {
+        if let meters = measurement.valueM {
+            let approx = measurement.metricStatus == .approximate ? " (aprox.)" : ""
+            return String(format: "%.3f m", meters) + approx
+        }
+        return String(format: "%.3f u.a. (sin escala)", measurement.value)
+    }
+}

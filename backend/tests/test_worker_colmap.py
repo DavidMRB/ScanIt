@@ -5,11 +5,13 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
+import open3d as o3d
 import pytest
 from fastapi.testclient import TestClient
 
 from scanit.app import create_app
 from scanit.config import Settings
+from scanit.export import read_glb_document
 from scanit.store import JobStore
 from scanit.worker import colmap_pipeline, run_once
 
@@ -35,7 +37,7 @@ def upload_all(client, scan_id, images, frames):
         assert r.status_code == 200, r.text
 
 
-def test_job_reconstructs_then_fails_explicitly_until_next_stages_exist(dataset, tmp_path):  # noqa: F811
+def test_job_runs_the_whole_pipeline_and_completes_with_glb_and_result(dataset, tmp_path):  # noqa: F811
     _, images, frames, _ = dataset
     settings = replace(Settings(), data_dir=tmp_path)
     client = TestClient(create_app(settings))
@@ -51,8 +53,7 @@ def test_job_reconstructs_then_fails_explicitly_until_next_stages_exist(dataset,
     assert run_once(store, settings, colmap_pipeline) is True
 
     done = client.get(f"/scans/{scan_id}/jobs/{job['job_id']}").json()
-    assert done["processing_status"] == "FAILED"
-    assert done["error"]["error_code"] == "PIPELINE_NOT_IMPLEMENTED"
+    assert done["processing_status"] == "COMPLETED" and done["error"] is None
     assert "imágenes registradas" in done["log"]
 
     result = json.loads((Path(settings.scan_dir(scan_id)) / "jobs" / job["job_id"] / "colmap"
@@ -79,6 +80,24 @@ def test_job_reconstructs_then_fails_explicitly_until_next_stages_exist(dataset,
     assert all(m["unit"] == "arbitrary_unit" and m["value_m"] is None and m["metric_status"] == "unscaled"
                for m in served["measurements"])
     assert (job_dir / "measurements.json").is_file()
+
+    # GLB y result.json (011): el job queda COMPLETED con artefactos locales.
+    models = client.get(f"/scans/{scan_id}/models").json()
+    assert [a["name"] for a in models["artifacts"]] == ["model.glb", "result.json"]
+    assert models["publication_status"] == "NOT_PUBLISHED"       # la subida es de la Task 012
+    document, binary = read_glb_document(job_dir / "output" / "model.glb")
+    assert document["asset"]["extras"]["unit"] == "arbitrary_unit"
+    assert document["asset"]["extras"]["metric_status"] == "unscaled"
+    assert document["meshes"][0]["primitives"][0]["mode"] == 4
+    mesh = o3d.io.read_triangle_mesh(str(job_dir / "output" / "model.glb"))
+    assert len(mesh.triangles) > 100
+    result = json.loads((job_dir / "output" / "result.json").read_text())
+    assert (result["scale_source"], result["metric_status"], result["processing_status"]) == \
+        ("unscaled", "unscaled", "COMPLETED")
+    assert result["model"]["path"] == f"scans/{scan_id}/model.glb"
+    assert result["spatial_result"]["coordinate_system"]["unit"] == "arbitrary_unit"
+    assert len(result["measurements"]) == len(served["measurements"])
+    assert client.get(f"/scans/{scan_id}").json()["processing_status"] == "COMPLETED"
     assert (job_dir / "geometry" / "cloud.ply").is_file() and (job_dir / "geometry" / "mesh.ply").is_file()
     assert "Geometría:" in done["log"]
     assert geometry["spatial_result"]["coordinate_system"]["unit"] == "arbitrary_unit"

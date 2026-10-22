@@ -249,7 +249,11 @@ class ModelsResponse(Strict):
     scan_id: str
     publication_status: PublicationStatus
     job_id: str
+    # Cada artefacto: name, kind, content_type, local_path, storage_path,
+    # size_bytes, sha256 y, si está publicado, `url` (enlace de lectura de Firebase).
     artifacts: list[dict[str, Any]]
+    # Último fallo de publicación (`publication_status = FAILED`); `None` si no lo hay.
+    publication_error: JobError | None = None
 
 
 MeasurementsResponse.model_rebuild()

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, Request, UploadFile
 from pydantic import ValidationError
 
 from . import aruco, reference_check
@@ -19,6 +19,7 @@ from .colmap import validate_job_parameters
 from .config import Settings
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .measurements import apply_references
+from .publication import StorageBackend, current_artifacts, refresh_result, storage_from_settings
 from .schemas import (
     FrameBatchMetadata,
     FrameBatchResponse,
@@ -336,35 +337,47 @@ def get_measurements(scan_id: str, request: Request) -> MeasurementsResponse:
 
 
 @router.post("/scans/{scan_id}/measurement-references", response_model=MeasurementReference, status_code=201)
-def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate,
-                              request: Request) -> MeasurementReference:
-    """Registra `m_real`. El error se calcula al leer `GET /measurements`."""
+def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, request: Request,
+                              background: BackgroundTasks) -> MeasurementReference:
+    """Registra `m_real`. El error se calcula al leer `GET /measurements`. Si el
+    escaneo ya tiene un job completado, `result.json` se regenera en segundo plano
+    y, si está publicado, se vuelve a subir (Task 012); la respuesta no espera."""
     store = _store(request)
     _scan_or_404(store, scan_id)
-    return MeasurementReference(**store.add_measurement_reference(
+    reference = MeasurementReference(**store.add_measurement_reference(
         scan_id, body.measurement_id, body.m_real, body.note))
+    background.add_task(refresh_result, store, _settings(request), scan_id, request.app.state.storage)
+    return reference
 
 
 @router.get("/scans/{scan_id}/models", response_model=ModelsResponse)
 def get_models(scan_id: str, request: Request) -> ModelsResponse:
-    store = _store(request)
+    store, settings = _store(request), _settings(request)
     scan = _scan_or_404(store, scan_id)
     job = store.completed_job(scan_id)
     if job is None:
         raise not_found("MODEL_NOT_READY", "El escaneo todavía no tiene un job completado.")
+    publication = store.get_publication(scan_id)
+    error = publication and publication["error_code"] and {
+        "error_code": publication["error_code"], "message": publication["error_message"]}
     return ModelsResponse(
         scan_id=scan_id,
         publication_status=PublicationStatus(scan["publication_status"]),
         job_id=job["job_id"],
-        artifacts=job["artifacts"],
+        artifacts=current_artifacts(store, settings, scan_id, job),
+        publication_error=error or None,
     )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, storage: StorageBackend | None = None) -> FastAPI:
+    """`storage` permite inyectar un almacenamiento (pruebas); por defecto se crea
+    el de Firebase si hay bucket configurado, y la configuración incorrecta falla
+    al arrancar."""
     settings = settings or Settings.from_env()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     app = FastAPI(title="ScanIt API", version="0.1.0")
     app.state.settings = settings
+    app.state.storage = storage if storage is not None else storage_from_settings(settings)
     app.state.store = JobStore(settings.db_path, settings.max_job_log_chars)
     install_error_handlers(app)
     app.include_router(router)

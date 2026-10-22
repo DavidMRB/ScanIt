@@ -89,6 +89,18 @@ CREATE TABLE IF NOT EXISTS scale_results (
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS publications (
+    scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
+    job_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    model_token TEXT NOT NULL,
+    result_token TEXT NOT NULL,
+    model_url TEXT,
+    result_url TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reference_checks (
     scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
     body TEXT NOT NULL,
@@ -214,6 +226,25 @@ class JobStore:
         with self._read() as db:
             row = db.execute("SELECT body FROM scale_results WHERE scan_id=?", (scan_id,)).fetchone()
         return json.loads(row["body"]) if row else None
+
+    # --- Publicación en Firebase Storage (012) ---------------------------------
+
+    def get_publication(self, scan_id: str) -> dict[str, Any] | None:
+        with self._read() as db:
+            row = db.execute("SELECT * FROM publications WHERE scan_id=?", (scan_id,)).fetchone()
+        return dict(row) if row else None
+
+    def save_publication(self, scan_id: str, job_id: str, status: PublicationStatus, model_token: str,
+                         result_token: str, model_url: str | None = None, result_url: str | None = None,
+                         error: tuple[str, str] | None = None) -> None:
+        """Registra el resultado del último intento de publicación y actualiza
+        `publication_status` del escaneo. Los tokens se conservan entre intentos
+        para que los enlaces ya compartidos sigan válidos."""
+        with self._tx() as db:
+            db.execute("INSERT OR REPLACE INTO publications VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (scan_id, job_id, status.value, model_token, result_token, model_url, result_url,
+                        error[0] if error else None, error[1] if error else None, utcnow()))
+            db.execute("UPDATE scans SET publication_status=? WHERE scan_id=?", (status.value, scan_id))
 
     def list_aruco_observations(self, scan_id: str) -> list[dict[str, Any]]:
         with self._read() as db:

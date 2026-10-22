@@ -1,8 +1,9 @@
 """Worker separado: recoge jobs `QUEUED` del `JobStore` y ejecuta el pipeline.
 Ejecutar con `python -m scanit.worker`.
 
-El pipeline real (COLMAP, escala, Open3D, GLB) llega en las Tasks 008-011. Hasta
-entonces el pipeline por defecto falla de forma explícita; no simula resultados.
+El pipeline real (`colmap_pipeline`: COLMAP, escala, Open3D, mediciones, GLB y
+`result.json`) es el de las Tasks 008-011. `unimplemented_pipeline` falla de
+forma explícita; no se simulan resultados.
 """
 
 from __future__ import annotations
@@ -20,10 +21,12 @@ import open3d as o3d
 from .aruco import ArucoError
 from .colmap import ColmapParams, reconstruct
 from .config import Settings
+from .export import assemble_result, conversion_artifacts, export_glb, glb_extras, model_info
 from .geometry import GeometryResult, load_cloud, process_geometry
 from .measurements import MeasurementError, build_measurements
 from .pipeline_error import PipelineError
-from .scale import estimate_scale, unscaled_result
+from .publication import PublicationError, StorageBackend, publish_job, storage_from_settings
+from .scale import cap_after_failed_precheck, estimate_scale, unscaled_result
 from .statuses import CalibrationStatus, ProcessingStatus, ReferenceDecision, ScaleSource
 from .store import JobStore
 
@@ -35,6 +38,8 @@ class JobContext:
     store: JobStore
     settings: Settings
     job: dict[str, Any]
+    # Almacenamiento de publicación (Task 012); `None` si Firebase no está configurado.
+    storage: StorageBackend | None = None
 
     @property
     def scan_dir(self) -> Path:
@@ -82,6 +87,9 @@ def scale_stage(ctx: JobContext, colmap_workspace: Path) -> dict[str, Any]:
                                     ctx.store.frame_metadata(scan_id), ctx.scan_dir / "frames", ctx.settings)
         except ArucoError as exc:
             raise PipelineError(exc.error_code, exc.message) from exc
+        precheck = ctx.store.get_reference_check(scan_id)
+        if precheck is not None and not precheck["sufficient"]:
+            result = cap_after_failed_precheck(result)
     (colmap_workspace.parent / "scale.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     ctx.store.save_scale_result(scan_id, ctx.job["job_id"], result, ScaleSource(result["scale_source"]),
                                 CalibrationStatus(result["calibration_status"]))
@@ -136,10 +144,50 @@ def measuring_stage(ctx: JobContext, colmap_workspace: Path, geometry: GeometryR
     return measurements
 
 
+def conversion_stage(ctx: JobContext, colmap_workspace: Path, geometry: GeometryResult,
+                     scale: dict[str, Any]) -> None:
+    """GLB y `result.json` (Task 011) en `jobs/<job_id>/output/`, todavía como
+    `NOT_PUBLISHED`. La publicación (Task 012) y el cierre del job van después."""
+    ctx.set_status(ProcessingStatus.CONVERTING, "glb")
+    scan_id, job_id = ctx.job["scan_id"], ctx.job["job_id"]
+    output = colmap_workspace.parent / "output"
+    output.mkdir(parents=True, exist_ok=True)
+    unit = geometry.spatial_result["coordinate_system"]["unit"]
+    extras = glb_extras(scan_id, job_id, unit, scale, geometry.quality["cloud_source"], geometry.transform)
+    glb = export_glb(output / "model.glb", geometry, extras)
+    ctx.log(f"GLB: {glb['primitive']}, {glb['vertex_count']} vértices, {glb['triangle_count']} triángulos")
+
+    ctx.set_status(ProcessingStatus.CONVERTING, "result_json")
+    result = assemble_result(ctx.store, ctx.settings, scan_id, job_id, model_info(scan_id, output / "model.glb"))
+    (output / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    ctx.log(f"result.json: {result['scale_source']} / {result['calibration_status']} / {result['metric_status']}; "
+            f"{len(result['measurements'])} mediciones")
+
+
+def publication_stage(ctx: JobContext, colmap_workspace: Path) -> list[dict[str, Any]]:
+    """Publica `model.glb` y `result.json` en Firebase Storage (Task 012) y
+    cierra el job `COMPLETED`. Un fallo de publicación **no** hace fallar el job:
+    `processing_status` y `publication_status` son independientes, y el error
+    queda en `GET /models › publication_error`. Sin Firebase configurado el
+    escaneo sigue `NOT_PUBLISHED`. Los enlaces no se escriben en el log."""
+    ctx.set_status(ProcessingStatus.CONVERTING, "publish")
+    scan_id, job_id = ctx.job["scan_id"], ctx.job["job_id"]
+    outcome = publish_job(ctx.store, ctx.settings, scan_id, job_id, ctx.storage)
+    if outcome.status == "published":
+        ctx.log("Publicación: model.glb y result.json subidos a Firebase Storage")
+    elif outcome.status == "failed" and outcome.error:
+        ctx.log(f"Publicación fallida: {outcome.error[0]}: {outcome.error[1]}")
+    else:
+        ctx.log("Publicación desactivada (Firebase no configurado): los artefactos quedan solo en disco local")
+    artifacts = conversion_artifacts(scan_id, job_id, colmap_workspace.parent / "output", ctx.scan_dir, outcome.urls)
+    ctx.complete(artifacts)
+    return artifacts
+
+
 def colmap_pipeline(ctx: JobContext) -> None:
-    """Reconstrucción COLMAP (Task 008), escala (006c), geometría (009) y
-    mediciones (010). El GLB y `result.json` (Task 011) aún no existen, así que
-    el job termina en `FAILED` explícito; los artefactos quedan en disco."""
+    """Pipeline completo del MVP: COLMAP (008), escala (006c), geometría (009),
+    mediciones (010) y GLB + `result.json` (011). Termina con el job `COMPLETED`;
+    la subida a Firebase (012) queda fuera."""
     params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
@@ -150,18 +198,16 @@ def colmap_pipeline(ctx: JobContext) -> None:
     scale = scale_stage(ctx, workspace)
     geometry = geometry_stage(ctx, workspace, scale)
     measuring_stage(ctx, workspace, geometry)
-    raise PipelineError(
-        "PIPELINE_NOT_IMPLEMENTED",
-        "Reconstrucción, escala, geometría y mediciones completadas; el GLB y result.json "
-        "(Task 011) aún no están implementados.")
+    conversion_stage(ctx, workspace, geometry, scale)
+    publication_stage(ctx, workspace)
 
 
-def run_once(store: JobStore, settings: Settings, pipeline: Pipeline) -> bool:
+def run_once(store: JobStore, settings: Settings, pipeline: Pipeline, storage: StorageBackend | None = None) -> bool:
     """Procesa a lo sumo un job. Devuelve `False` si no había ninguno."""
     job = store.claim_next_job()
     if job is None:
         return False
-    ctx = JobContext(store, settings, job)
+    ctx = JobContext(store, settings, job, storage)
     ctx.log("Job recogido por el worker")
     try:
         pipeline(ctx)
@@ -181,6 +227,12 @@ def run_once(store: JobStore, settings: Settings, pipeline: Pipeline) -> bool:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = Settings.from_env()
+    try:
+        storage = storage_from_settings(settings)    # falla al arrancar si la configuración es incorrecta
+    except PublicationError as exc:
+        raise SystemExit(f"{exc.error_code}: {exc.message}") from exc
+    if storage is None:
+        logger.warning("Firebase no configurado (SCANIT_FIREBASE_BUCKET): no se publicará nada")
     store = JobStore(settings.db_path, settings.max_job_log_chars)
     for job_id in store.fail_interrupted_jobs():
         logger.warning("Job %s marcado como WORKER_INTERRUPTED", job_id)
@@ -195,7 +247,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _stop)
     logger.info("Worker iniciado; datos en %s", settings.data_dir)
     while not stop:
-        if not run_once(store, settings, colmap_pipeline):
+        if not run_once(store, settings, colmap_pipeline, storage):
             time.sleep(settings.worker_poll_seconds)
 
 
