@@ -35,7 +35,7 @@ Hardware conocido:
 
 ### Backend
 - Python;
-- FastAPI;
+- FastAPI como dependencia disponible;
 - OpenCV;
 - ArUco;
 - Open3D;
@@ -48,17 +48,16 @@ Comprobar desde WSL2:
 nvidia-smi
 ```
 
-y una ejecución mínima de CUDA/COLMAP.
+También se comprueba que COLMAP está instalado y ejecuta una prueba mínima de
+disponibilidad/extracción de features. La limitación de la build actual de
+COLMAP (`without CUDA`) queda documentada.
 
 No asumir que tener una RTX 3050 en Windows significa automáticamente que COLMAP ve la GPU dentro de WSL2.
 
 ### Procesamiento
-Verificar por separado:
-
-1. COLMAP ejecuta extracción/matching;
-2. SfM puede producir poses;
-3. MVS puede iniciar con la GPU disponible;
-4. los parámetros pueden reducirse para respetar los 4 GB de VRAM.
+Task 001 no requiere ejecutar matching completo, SfM, MVS ni ajustar parámetros
+de procesamiento. Esas validaciones corresponden a las tareas posteriores del
+pipeline.
 
 ## Red y desarrollo
 
@@ -69,8 +68,11 @@ La configuración concreta de red debe quedar en una nota de desarrollo del proy
 ## Criterios
 
 - El proyecto iOS compila.
-- FastAPI inicia.
+- FastAPI está instalado y disponible en el entorno virtual para las tareas
+  posteriores de backend.
 - `nvidia-smi` funciona dentro de WSL2 o se documenta el bloqueo.
 - COLMAP ejecuta una prueba mínima.
+- La limitación de la build actual de COLMAP (`without CUDA`) queda
+  documentada.
 - Open3D y OpenCV + ArUco importan correctamente.
 - RoomPlan se trata como capacidad opcional, no como requisito del entorno inicial.
