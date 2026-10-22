@@ -1,0 +1,291 @@
+"""Aplicación FastAPI. Lanzar con:
+`uvicorn scanit.app:create_app --factory --host <IP de la red local> --port 8000`
+(nunca exponer a Internet)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
+from pydantic import ValidationError
+
+from .config import Settings
+from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
+from .schemas import (
+    FrameBatchMetadata,
+    FrameBatchResponse,
+    JobResponse,
+    MeasurementReference,
+    MeasurementReferenceCreate,
+    MeasurementsResponse,
+    MetricReferenceRequest,
+    ModelsResponse,
+    ProcessRequest,
+    ScanCreate,
+    ScanResponse,
+)
+from .statuses import (
+    CalibrationStatus,
+    PublicationStatus,
+    ReferenceDecision,
+    ScaleSource,
+    derive_metric_status,
+)
+from .store import JobStore
+
+logger = logging.getLogger("scanit.api")
+JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _store(request: Request) -> JobStore:
+    return request.app.state.store
+
+
+def _settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def _scan_or_404(store: JobStore, scan_id: str) -> dict[str, Any]:
+    scan = store.get_scan(scan_id)
+    if scan is None:
+        raise not_found("SCAN_NOT_FOUND", f"No existe el escaneo '{scan_id}'.")
+    return scan
+
+
+def _require_open(store: JobStore, scan_id: str) -> None:
+    if store.has_blocking_job(scan_id):
+        raise conflict("SCAN_LOCKED", "El escaneo ya tiene un job activo o completado; sus datos no pueden cambiar.")
+
+
+def _scan_response(store: JobStore, scan: dict[str, Any]) -> ScanResponse:
+    scan_id = scan["scan_id"]
+    job = store.latest_job(scan_id)
+    frame_ids = store.frame_ids(scan_id)
+    return ScanResponse(
+        scan_id=scan_id,
+        created_at=scan["created_at"],
+        device_model=scan["device_model"],
+        ios_version=scan["ios_version"],
+        capture_method=scan["capture_method"],
+        scale_source=scan["scale_source"],
+        calibration_status=scan["calibration_status"],
+        processing_status=job["processing_status"] if job else None,
+        publication_status=scan["publication_status"],
+        metric_status=derive_metric_status(
+            ScaleSource(scan["scale_source"]), CalibrationStatus(scan["calibration_status"])),
+        metric_reference=scan["metric_reference"],
+        frame_count=len(frame_ids),
+        received_frame_ids=frame_ids,
+        latest_job=(
+            {"job_id": job["job_id"], "processing_status": job["processing_status"]} if job else None
+        ),
+    )
+
+
+def _job_response(job: dict[str, Any]) -> JobResponse:
+    return JobResponse.model_validate({k: job[k] for k in JobResponse.model_fields})
+
+
+router = APIRouter()
+
+
+@router.post("/scans", response_model=ScanResponse, status_code=201)
+def create_scan(body: ScanCreate, request: Request) -> ScanResponse:
+    store = _store(request)
+    scan = store.create_scan(body.device_model, body.ios_version, body.capture_method.value)
+    logger.info("Escaneo creado: %s", scan["scan_id"])
+    return _scan_response(store, scan)
+
+
+@router.get("/scans/{scan_id}", response_model=ScanResponse)
+def get_scan(scan_id: str, request: Request) -> ScanResponse:
+    store = _store(request)
+    return _scan_response(store, _scan_or_404(store, scan_id))
+
+
+@router.post("/scans/{scan_id}/frames", response_model=FrameBatchResponse)
+def upload_frames(
+    scan_id: str,
+    request: Request,
+    metadata: str = Form(description="JSON {'frames': [...]} con los metadatos de cada frame del lote"),
+    files: list[UploadFile] = File(description="JPEG de cada frame, nombrados '<frame_id>.jpg'"),
+) -> FrameBatchResponse:
+    """Lote de frames. Idempotente: reenviar un frame idéntico lo devuelve en
+    `already_received`; reenviar el mismo `frame_id` con otro contenido es un
+    conflicto. El lote se valida completo antes de escribir nada."""
+    store, settings = _store(request), _settings(request)
+    _scan_or_404(store, scan_id)
+    _require_open(store, scan_id)
+
+    try:
+        batch = FrameBatchMetadata.model_validate_json(metadata)
+    except ValidationError as exc:
+        raise bad_request("INVALID_FRAME_METADATA", "Metadatos de frames inválidos.",
+                          [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]) from exc
+    if len(batch.frames) > settings.max_frames_per_batch:
+        raise bad_request("BATCH_TOO_LARGE",
+                          f"Un lote admite como máximo {settings.max_frames_per_batch} frames.")
+    ids = [f.frame_id for f in batch.frames]
+    if len(set(ids)) != len(ids):
+        raise bad_request("DUPLICATE_FRAME_IN_BATCH", "El lote repite frame_id.")
+
+    uploads = {(u.filename or ""): u for u in files}
+    expected = {f"{fid}.jpg" for fid in ids}
+    if len(uploads) != len(files) or set(uploads) != expected:
+        raise bad_request("FRAME_FILES_MISMATCH",
+                          "Los archivos del lote deben corresponder uno a uno con los frames de los metadatos.",
+                          {"missing": sorted(expected - set(uploads)), "unexpected": sorted(set(uploads) - expected)})
+
+    payloads: dict[str, tuple[bytes, str]] = {}
+    for fid in ids:
+        data = uploads[f"{fid}.jpg"].file.read(settings.max_frame_bytes + 1)
+        if len(data) > settings.max_frame_bytes:
+            raise bad_request("FRAME_TOO_LARGE", f"El frame '{fid}' supera {settings.max_frame_bytes} bytes.")
+        if not data.startswith(JPEG_MAGIC):
+            raise bad_request("INVALID_IMAGE", f"El frame '{fid}' no es un JPEG.")
+        payloads[fid] = (data, hashlib.sha256(data).hexdigest())
+
+    existing = store.frame_hashes(scan_id, ids)
+    conflicts = [fid for fid, sha in existing.items() if sha != payloads[fid][1]]
+    if conflicts:
+        raise conflict("FRAME_CONFLICT", "Frames ya recibidos con contenido distinto.", {"frame_ids": conflicts})
+
+    new = [f for f in batch.frames if f.frame_id not in existing]
+    frames_dir = settings.scan_dir(scan_id) / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for f in new:
+        data, _ = payloads[f.frame_id]
+        target = frames_dir / f"{f.frame_id}.jpg"
+        tmp = target.with_suffix(".jpg.part")
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    store.add_frames(
+        scan_id,
+        [(f.frame_id, payloads[f.frame_id][1], len(payloads[f.frame_id][0]), f.model_dump(mode="json"))
+         for f in new],
+    )
+    logger.info("Escaneo %s: %d frames nuevos, %d ya recibidos", scan_id, len(new), len(existing))
+    return FrameBatchResponse(
+        scan_id=scan_id,
+        accepted=[f.frame_id for f in new],
+        already_received=[fid for fid in ids if fid in existing],
+        frame_count=len(store.frame_ids(scan_id)),
+    )
+
+
+@router.put("/scans/{scan_id}/metric-reference", response_model=ScanResponse)
+def put_metric_reference(scan_id: str, body: MetricReferenceRequest, request: Request) -> ScanResponse:
+    """Registra la decisión del usuario. No cambia la escala: la detección y
+    la validación son de las Tasks 006b/006c."""
+    store, settings = _store(request), _settings(request)
+    scan = _scan_or_404(store, scan_id)
+    _require_open(store, scan_id)
+
+    if body.decision == ReferenceDecision.DEFER_REFERENCE:
+        if body.board or body.known_dimensions:
+            raise bad_request("INVALID_METRIC_REFERENCE", "'defer_reference' no admite board ni known_dimensions.")
+        status = CalibrationStatus.UNCALIBRATED
+    else:
+        if not body.board or not body.known_dimensions:
+            raise bad_request("INVALID_METRIC_REFERENCE", "'use_reference' requiere board y known_dimensions.")
+        if body.board.dictionary not in settings.allowed_aruco_dictionaries:
+            raise bad_request("UNSUPPORTED_ARUCO_DICTIONARY", "Diccionario ArUco no admitido.",
+                              {"allowed": list(settings.allowed_aruco_dictionaries)})
+        d = body.known_dimensions
+        if not settings.min_marker_side_m <= d.printed_marker_side_m <= settings.max_marker_side_m:
+            raise bad_request("MARKER_SIDE_OUT_OF_RANGE", "Lado del marcador fuera de rango.",
+                              {"min_m": settings.min_marker_side_m, "max_m": settings.max_marker_side_m})
+        if not settings.min_marker_separation_m <= d.marker_separation_m <= settings.max_marker_separation_m:
+            raise bad_request("MARKER_SEPARATION_OUT_OF_RANGE", "Separación entre marcadores fuera de rango.",
+                              {"min_m": settings.min_marker_separation_m, "max_m": settings.max_marker_separation_m})
+        status = CalibrationStatus.PENDING_REFERENCE  # hasta detectar y validar (006b/006c)
+
+    store.set_metric_reference(scan_id, body.model_dump(mode="json"), status)
+    return _scan_response(store, _scan_or_404(store, scan_id))
+
+
+@router.post("/scans/{scan_id}/process", response_model=JobResponse, status_code=202)
+def process_scan(scan_id: str, request: Request, body: ProcessRequest | None = None) -> JobResponse:
+    """Crea un job `QUEUED` y responde de inmediato; lo recoge el worker."""
+    store, settings = _store(request), _settings(request)
+    scan = _scan_or_404(store, scan_id)
+    if scan["metric_reference"] is None:
+        raise conflict("METRIC_REFERENCE_NOT_SET",
+                       "Registra la decisión de referencia métrica (usar o posponer) antes de procesar.")
+    count = len(store.frame_ids(scan_id))
+    if count < settings.min_process_frames:
+        raise conflict("INSUFFICIENT_FRAMES", "Faltan frames para procesar.",
+                       {"frame_count": count, "min_frames": settings.min_process_frames})
+    job = store.create_job(scan_id, (body or ProcessRequest()).parameters)
+    if job is None:
+        raise conflict("JOB_ALREADY_EXISTS", "El escaneo ya tiene un job activo o completado.")
+    logger.info("Job %s creado para %s", job["job_id"], scan_id)
+    return _job_response(job)
+
+
+@router.get("/scans/{scan_id}/jobs/{job_id}", response_model=JobResponse)
+def get_job(scan_id: str, job_id: str, request: Request) -> JobResponse:
+    store = _store(request)
+    _scan_or_404(store, scan_id)
+    job = store.get_job(job_id)
+    if job is None or job["scan_id"] != scan_id:
+        raise not_found("JOB_NOT_FOUND", f"No existe el job '{job_id}' en el escaneo '{scan_id}'.")
+    return _job_response(job)
+
+
+def _measurements_response(store: JobStore, scan: dict[str, Any]) -> MeasurementsResponse:
+    scale = ScaleSource(scan["scale_source"])
+    return MeasurementsResponse(
+        scan_id=scan["scan_id"],
+        scale_source=scale,
+        metric_status=derive_metric_status(scale, CalibrationStatus(scan["calibration_status"])),
+        measurements=store.list_measurements(scan["scan_id"]),
+        references=store.list_measurement_references(scan["scan_id"]),
+    )
+
+
+@router.get("/scans/{scan_id}/measurements", response_model=MeasurementsResponse)
+def get_measurements(scan_id: str, request: Request) -> MeasurementsResponse:
+    store = _store(request)
+    return _measurements_response(store, _scan_or_404(store, scan_id))
+
+
+@router.post("/scans/{scan_id}/measurement-references", response_model=MeasurementReference, status_code=201)
+def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate,
+                              request: Request) -> MeasurementReference:
+    """Registra `m_real`. No calcula el error (Task 010)."""
+    store = _store(request)
+    _scan_or_404(store, scan_id)
+    return MeasurementReference(**store.add_measurement_reference(
+        scan_id, body.measurement_id, body.m_real, body.note))
+
+
+@router.get("/scans/{scan_id}/models", response_model=ModelsResponse)
+def get_models(scan_id: str, request: Request) -> ModelsResponse:
+    store = _store(request)
+    scan = _scan_or_404(store, scan_id)
+    job = store.completed_job(scan_id)
+    if job is None:
+        raise not_found("MODEL_NOT_READY", "El escaneo todavía no tiene un job completado.")
+    return ModelsResponse(
+        scan_id=scan_id,
+        publication_status=PublicationStatus(scan["publication_status"]),
+        job_id=job["job_id"],
+        artifacts=job["artifacts"],
+    )
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    app = FastAPI(title="ScanIt API", version="0.1.0")
+    app.state.settings = settings
+    app.state.store = JobStore(settings.db_path, settings.max_job_log_chars)
+    install_error_handlers(app)
+    app.include_router(router)
+    return app

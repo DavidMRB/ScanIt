@@ -1,3 +1,7 @@
 fastapi==0.159.1
 opencv-contrib-python-headless==5.0.0.93
 open3d==0.20.0
+uvicorn==0.54.0
+python-multipart==0.0.32
+httpx==0.28.1
+pytest==9.1.1
