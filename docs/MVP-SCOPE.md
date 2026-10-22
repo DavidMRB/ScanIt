@@ -1,8 +1,11 @@
 # ScanIt — Alcance del MVP
 
-**Versión:** 1.4 · **Fecha:** 2026-10-21 · **Estado:** vigente
+**Versión:** 1.5 · **Fecha:** 2026-10-22 · **Estado:** vigente
 **Ubicación sugerida en el repositorio:** `docs/MVP-SCOPE.md`
 
+**Cambios en 1.5:** el almacenamiento de artefactos pasa de Firebase Storage a
+**Cloudflare R2** (bucket privado, URLs prefirmadas bajo demanda); la Task 012 se
+implementó por error contra Firebase y se corrigió en la 012b.
 **Cambios en 1.4:** contratos normalizados, 006 dividida en 006a/006b/006c/006d
 y flujo iOS de subida separado.
 
@@ -24,7 +27,7 @@ Con un iPhone 14 estándar (sin LiDAR) se puede:
 3. generar un modelo 3D de esa habitación;
 4. obtener mediciones y calcular su error frente a medidas reales;
 5. ver y navegar el modelo **desde la app iOS** y **desde una página web**, con las mediciones y su estado métrico visibles;
-6. alojar los modelos finales en **Firebase Storage**, desde donde los cargan la app y la web.
+6. alojar los modelos finales en **Cloudflare R2** (bucket privado), desde donde los cargan la app y la web mediante URLs prefirmadas.
 
 ---
 
@@ -37,12 +40,12 @@ El MVP está terminado cuando, con un escaneo real hecho con el iPhone 14:
 - [ ] antes de cerrar el escaneo, la app confirma si la referencia apareció suficientes veces;
 - [ ] los frames se suben al backend local y se crea un job de procesamiento sin bloquear la API durante COLMAP;
 - [ ] el backend detecta la referencia, aplica la escala de ese escaneo y produce un GLB;
-- [ ] al terminar el job, el backend sube el GLB y un `result.json` a Firebase Storage;
+- [ ] al terminar el job, el backend sube el GLB y un `result.json` a Cloudflare R2;
 - [ ] el resultado indica método, fuente de escala (`scale_source`) y estado métrico;
 - [ ] se pueden obtener mediciones (puntos seleccionados, paredes o segmentos, altura, diagonales);
 - [ ] se puede registrar una medida real (`M_real`) y ver el error absoluto y relativo;
 - [ ] sin referencia válida, las mediciones se muestran como aproximadas o sin escala, nunca como validadas;
-- [ ] el modelo, cargado desde Firebase Storage, se puede **orbitar y recorrer** dentro de la app y desde un navegador de escritorio, con las mediciones visibles.
+- [ ] el modelo, cargado desde Cloudflare R2, se puede **orbitar y recorrer** dentro de la app y desde un navegador de escritorio, con las mediciones visibles.
 
 No se fija un umbral de precisión en la arquitectura. Se establece con los datos del punto de control de la sección 11.
 
@@ -56,7 +59,7 @@ No se fija un umbral de precisión en la arquitectura. Se establece con los dato
 - Comprobación previa de la referencia antes de cerrar el escaneo (ver sección 6).
 - Subida por lotes y reanudable al backend local.
 - Backend FastAPI + worker separado + `JobStore` en SQLite. Archivos en disco local.
-- Alojamiento en Firebase Storage: al terminar el job, el backend sube por escaneo el GLB y un `result.json` (método, `scale_source`, estado métrico, mediciones y error). La app y el visor web cargan desde ahí.
+- Alojamiento en Cloudflare R2 (bucket privado, API S3-compatible): al terminar el job, el backend sube por escaneo el GLB y un `result.json` (método, `scale_source`, estado métrico, mediciones y error). La app y el visor web los descargan mediante URLs prefirmadas que genera el backend bajo demanda.
 - Detección ArUco en el backend con OpenCV; asociación de observaciones con frames y poses; estimación y validación de escala por escaneo.
 - COLMAP: SfM siempre; MVS con parámetros conservadores para 4 GB de VRAM, con fallo explícito o reducción de parámetros si no alcanza.
 - Open3D: limpieza, orientación según gravedad, aplicación de escala, detección de suelo, techo y paredes, esquinas y dimensiones, malla o nube con color, exportación a GLB.
@@ -85,17 +88,17 @@ No se fija un umbral de precisión en la arquitectura. Se establece con los dato
 |---|---|
 | Visor | Un único visor Three.js. En iOS se carga dentro de un `WKWebView`. |
 | Formato de salida | Solo GLB. Sin USDZ. |
-| Persistencia | Disco local + SQLite como fuente de verdad del procesamiento. Firebase Storage aloja el GLB y `result.json` finales. Sin Firestore. |
+| Persistencia | Disco local + SQLite como fuente de verdad del procesamiento. Cloudflare R2 aloja el GLB y `result.json` finales. Sin Firestore ni otros servicios de base de datos remota. |
 | Escala | Por referencia ArUco presente en las imágenes del **mismo escaneo** (`aruco_scan`). Sin referencia: `arkit_estimated` (experimental) o `unscaled`. Nunca se reutiliza la escala de otro escaneo. |
 | Referencia física | Al menos dos marcadores o boards separados por una distancia conocida (ajustable). El usuario registra el tamaño impreso real, medido con regla, y se imprime al 100 %. El tipo de board (ArUco o ChArUco) y el diccionario se deciden en la Task 006a. |
 | Comprobación previa | Antes de cerrar el escaneo, la app envía un subconjunto de frames al backend, que responde si la referencia aparece en suficientes frames y desde distintos ángulos. Si no, la app pide repetir. |
 | Altura | Si se solicita altura, el techo (o una arista vertical suelo-techo) es requisito de captura. |
 | Habitaciones no rectangulares | Dimensiones por pared o segmento. No se fuerza un único "largo" y "ancho". |
-| Estados | `calibration_status` y `processing_status` son independientes. `publication_status` registra Firebase y `metric_status` se deriva (sección 7). |
+| Estados | `calibration_status` y `processing_status` son independientes. `publication_status` registra el almacenamiento (R2) y `metric_status` se deriva (sección 7). |
 | Etiquetas en la interfaz | "Escala por referencia", "Escala aproximada" y "Sin escala". No usar "validado" como sinónimo de preciso. |
-| Seguridad | Sin autenticación de usuarios. La API de procesamiento solo se expone en la red local de desarrollo, nunca a internet. Los modelos finales viven en Firebase y son accesibles a quien tenga el enlace, así que los enlaces no se comparten públicamente (contienen interiores de viviendas). |
-| Credenciales de Firebase | Cuenta de servicio solo en el backend, fuera del repositorio. Nunca en la app iOS ni en el visor web. |
-| Carga de modelos | La app y el visor cargan el GLB y `result.json` desde Firebase Storage. El registro de `M_real` requiere acceso al backend (red local); el backend regenera y vuelve a subir `result.json`. Fuera de la red local el visor es de solo lectura. |
+| Seguridad | Sin autenticación de usuarios. La API de procesamiento solo se expone en la red local de desarrollo, nunca a internet. Los modelos finales viven en un bucket R2 **privado**: no hay URL pública permanente; el acceso es por URLs prefirmadas de solo lectura que caducan y se generan bajo demanda (contienen interiores de viviendas, así que no se comparten). |
+| Credenciales de R2 | Claves de acceso solo en el backend, mediante variables de entorno (`SCANIT_R2_*`); nunca en el repositorio, la app iOS ni el visor web. |
+| Carga de modelos | La app y el visor cargan el GLB y `result.json` desde R2 con URLs prefirmadas que obtienen del backend (`GET /models`, que devuelve `storage_key` y una URL fresca por artefacto). El registro de `M_real` requiere acceso al backend (red local); el backend regenera y vuelve a subir `result.json`. Como las URLs las firma el backend, un visor fuera de la red local necesita alcanzarlo (o recibir una URL ya firmada); queda por definir en la Task 013. |
 | CORS | Configurar CORS del bucket para el origen del visor web. |
 | Camino de captura | Siempre fotogrametría. No se invoca RoomPlan. |
 
@@ -130,7 +133,7 @@ En el MVP, `VALIDATED` significa que la referencia cumplió criterios provisiona
 | 009 Open3D | **Dentro** | Completa: orientación, escala, planos, esquinas y dimensiones, malla. |
 | 010 Mediciones y error | **Dentro** | Sin adaptador RoomPlan. |
 | 011 Generación de modelos | **Dentro (parcial)** | Solo GLB. Debe preservar escala, orientación, unidades, `scale_source` y estado métrico. Se genera junto con `result.json`. |
-| 012 Firebase | **Dentro (parcial)** | Solo Storage: subida del GLB y `result.json` al terminar el job (invocada por el worker), rutas, reglas de acceso y CORS. Sin Firestore ni frames. |
+| 012 / 012b Almacenamiento (R2) | **Dentro (parcial)** | Cloudflare R2 privado: subida del GLB y `result.json` al terminar el job (invocada por el worker), rutas, URLs prefirmadas bajo demanda y CORS. Sin frames ni artefactos intermedios. |
 | 013 Visor Three.js | **Dentro** | Con panel de mediciones, error y estado métrico. Carga desde la URL de Storage. |
 | 014 Visor iPhone | **Dentro, reinterpretada** | `WKWebView` con el visor web, con controles táctiles y mediciones. |
 | 015 Navegación 3D | **Dentro** | Inspección, recorrido y medición compartidos por web e iOS. |
@@ -160,9 +163,9 @@ En el MVP, `VALIDATED` significa que la referencia cumplió criterios provisiona
 - **Referencia ausente.** Si la referencia no aparece en las imágenes, no hay escala validada. La comprobación previa existe para evitar subir un escaneo inútil.
 - **Paredes lisas y techo.** Pueden producir huecos, fragmentos y fallos en la detección de planos. Probar primero una habitación con textura.
 - **MVS con 4 GB de VRAM.** Si la reconstrucción densa no cabe, reducir parámetros o usar una nube de menor densidad. No dejar el job bloqueado.
-- **Red local.** El iPhone debe alcanzar el backend en WSL2. Documentar la configuración, incluida la excepción de App Transport Security (HTTP en desarrollo) y el permiso de red local en la app. La descarga del modelo ya no depende de la red local (viene de Firebase por HTTPS), pero sí la subida de frames y la consulta del estado del job.
-- **Plan de Firebase.** Cloud Storage for Firebase requiere el plan Blaze (cuenta de facturación vinculada) desde el 3 de febrero de 2026, aunque el uso quede dentro de la cuota gratuita. Verificar cuotas vigentes y configurar un presupuesto con alertas.
-- **Privacidad de los modelos.** Sin autenticación, el acceso depende del enlace. Definir reglas de Storage y no publicar enlaces de escaneos reales.
+- **Red local.** El iPhone debe alcanzar el backend en WSL2. Documentar la configuración, incluida la excepción de App Transport Security (HTTP en desarrollo) y el permiso de red local en la app. La descarga del modelo ya no depende de la red local (viene de R2 por HTTPS), pero sí la subida de frames y la consulta del estado del job.
+- **Plan y cuotas de Cloudflare R2.** Verificar la tarifa y la capa gratuita vigentes y configurar alertas de uso. El bucket debe quedar con el acceso público desactivado (sin `r2.dev` ni dominio personalizado).
+- **Privacidad de los modelos.** Sin autenticación de usuarios, el acceso depende de las URLs prefirmadas (caducan). No publicar ni registrar esas URLs.
 - **Licencia de xtool.** Requiere el SDK de Xcode; publicar en App Store exigiría un Mac. Fuera del alcance del MVP.
 
 ---

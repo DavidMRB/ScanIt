@@ -1,5 +1,5 @@
 """Enumeraciones de estado. `calibration_status` y `processing_status` son
-independientes (spec 04); `publication_status` registra la subida a Firebase."""
+independientes (spec 04); `publication_status` registra la subida al almacenamiento (R2)."""
 
 from __future__ import annotations
 

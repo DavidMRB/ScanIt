@@ -20,7 +20,7 @@ resultado, sin ejecutar procesamiento pesado dentro de la app.
 ## No implementar
 
 - procesamiento COLMAP/Open3D en iOS;
-- credenciales de Firebase;
+- credenciales de R2 (ni claves de acceso ni secretos);
 - RoomPlan, USDZ o RealityKit nativo.
 
 ## Criterios
@@ -77,9 +77,9 @@ ese estado.
 
 Limitaciones asumidas:
 
-- La carga de `model.glb` y `result.json` desde Firebase queda para las Tasks
-  012-014: la forma de `artifacts` la fija la 012. Hoy la app consulta
-  `/models` y muestra el estado de publicación; el resultado se presenta con
+- La carga de `model.glb` y `result.json` desde R2 queda para las Tasks
+  013-014: `GET /models` devuelve `storage_key` y una URL prefirmada por artefacto
+  (Task 012b). Hoy la app consulta `/models` y muestra el estado de publicación; el resultado se presenta con
   las mediciones del backend local.
 - Limitación del MVP (confirmada): el `scan_id` vive solo en memoria. Una subida
   puede reanudarse durante la misma ejecución de la app (corte de red), pero

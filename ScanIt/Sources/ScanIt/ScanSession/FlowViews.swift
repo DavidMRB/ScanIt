@@ -123,7 +123,7 @@ struct ResultView: View {
                 } else {
                     Text("Sin resultado disponible.").foregroundStyle(.secondary)
                 }
-                Text("El modelo 3D se cargará desde Firebase Storage con el visor (Tasks 012-014).")
+                Text("El modelo 3D se cargará desde Cloudflare R2 con el visor (Tasks 013-014).")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("Nuevo escaneo", action: onFinish)

@@ -249,8 +249,9 @@ class ModelsResponse(Strict):
     scan_id: str
     publication_status: PublicationStatus
     job_id: str
-    # Cada artefacto: name, kind, content_type, local_path, storage_path,
-    # size_bytes, sha256 y, si está publicado, `url` (enlace de lectura de Firebase).
+    # Cada artefacto: name, kind, content_type, local_path, storage_key, size_bytes y sha256.
+    # Si está publicado, la respuesta añade `url` (prefirmada, generada en esta petición) y
+    # `url_expires_at`; esas URLs caducan y no se almacenan.
     artifacts: list[dict[str, Any]]
     # Último fallo de publicación (`publication_status = FAILED`); `None` si no lo hay.
     publication_error: JobError | None = None

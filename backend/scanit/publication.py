@@ -1,34 +1,41 @@
-"""Publicación en Firebase Storage (Task 012).
+"""Publicación de artefactos en Cloudflare R2 (Tasks 012 y 012b).
+
+ScanIt utiliza Cloudflare R2 como object storage. El bucket es privado y los
+artefactos se sirven al visor mediante URLs prefirmadas generadas bajo demanda.
 
 Solo se publican los artefactos finales del MVP:
 
     scans/{scan_id}/model.glb
     scans/{scan_id}/result.json
 
-El `JobStore` y el disco local siguen siendo la fuente de verdad; Firebase no
-los sustituye. Sin Firestore, sin frames y sin artefactos intermedios.
+El `JobStore` y el disco local siguen siendo la fuente de verdad; el almacenamiento
+de objetos no los sustituye. Sin frames ni artefactos intermedios.
 
-Seguridad
----------
-* La cuenta de servicio vive solo en el backend y **fuera del repositorio**: se
-  indica con una ruta en una variable de entorno (`SCANIT_FIREBASE_CREDENTIALS`
-  o `GOOGLE_APPLICATION_CREDENTIALS`); se rechaza una ruta dentro del repositorio.
-* La escritura la hace solo el backend. Las reglas de Storage
-  (`firebase/storage.rules`) deniegan toda lectura y escritura de clientes.
-* La lectura se hace con URLs de descarga de Firebase: la URL lleva un token
-  aleatorio por archivo (`firebaseStorageDownloadTokens`) que salta las reglas,
-  así que quien tenga el enlace puede leer y nadie más. Los enlaces dan acceso
-  a interiores de viviendas: no se registran en logs ni se comparten. Los
-  tokens se conservan entre republicaciones para no invalidar enlaces.
-* CORS del bucket para los orígenes del visor (`SCANIT_VIEWER_ORIGINS`).
+Acceso y seguridad
+------------------
+* R2 se usa por su API compatible con S3 (`boto3`). Endpoint, bucket y claves
+  vienen **solo de variables de entorno** (`SCANIT_R2_*`); nada sensible se guarda
+  en el repositorio, en la app iOS ni en el visor. `Settings` no imprime los
+  secretos (`repr=False`) y los mensajes de error se sanean.
+* El bucket es **privado**: no se configura acceso público (ni `r2.dev` ni dominio
+  personalizado) ni ACL, y el código nunca cambia esa configuración.
+* La lectura se hace con URLs prefirmadas (SigV4, solo `GET` de un objeto, con
+  caducidad). Se generan bajo demanda (`GET /models`), **no se almacenan** ni se
+  escriben en `result.json`, en la base de datos o en los logs. Los modelos
+  contienen interiores de viviendas: las URLs no se comparten.
+* CORS del bucket: solo `GET`/`HEAD` desde `SCANIT_VIEWER_ORIGINS`, nunca `*`.
+
+Identificación de objetos: `storage_key` (`scans/{scan_id}/model.glb`). El visor lo
+obtiene de `GET /models` junto con una URL fresca.
 
 Estados: `publication_status` es independiente de `processing_status`. Sin
-bucket configurado la publicación queda desactivada y el escaneo sigue en
-`NOT_PUBLISHED`; tras una subida verificada pasa a `PUBLISHED`; si falla, a
-`FAILED` con el error en `publications` (`GET /models › publication_error`).
+configuración de R2 la publicación queda desactivada y el escaneo sigue en
+`NOT_PUBLISHED`; tras subir y verificar ambos objetos pasa a `PUBLISHED`; si falla,
+a `FAILED` con el error en `publications` (`GET /models › publication_error`) y se
+puede reintentar.
 
-Orden: primero `model.glb` y después `result.json`, de modo que un
-`result.json` publicado nunca apunta a un GLB que no existe.
+Orden: `model.glb` se sube y se verifica antes de subir `result.json`, y el escaneo
+solo se marca `PUBLISHED` cuando ambos objetos existen con el tamaño esperado.
 """
 
 from __future__ import annotations
@@ -37,12 +44,12 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
-import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import quote
 
 from .config import Settings
 from .export import GLB_CONTENT_TYPE, assemble_result, conversion_artifacts, model_info
@@ -51,11 +58,17 @@ from .store import JobStore
 
 logger = logging.getLogger("scanit.publication")
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 MODEL_NAME, RESULT_NAME = "model.glb", "result.json"
 JSON_CONTENT_TYPE = "application/json"
-TOKEN_METADATA_KEY = "firebaseStorageDownloadTokens"
-CORS_RESPONSE_HEADERS = ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Range"]
+MAX_PRESIGNED_TTL_SECONDS = 7 * 24 * 3600          # límite de S3/R2 para URLs prefirmadas
+CORS_EXPOSE_HEADERS = ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"]
+R2_VARIABLES = {
+    "r2_bucket": "SCANIT_R2_BUCKET",
+    "r2_endpoint": "SCANIT_R2_ENDPOINT",
+    "r2_access_key_id": "SCANIT_R2_ACCESS_KEY_ID",
+    "r2_secret_access_key": "SCANIT_R2_SECRET_ACCESS_KEY",
+}
+_URL = re.compile(r"https?://\S+")
 
 
 class PublicationError(Exception):
@@ -66,85 +79,121 @@ class PublicationError(Exception):
 
 
 class StorageBackend(Protocol):
-    def upload(self, storage_path: str, local_path: Path, content_type: str, download_token: str) -> None: ...
+    """Proveedor de object storage. R2 es la implementación actual; la interfaz
+    mantiene el proveedor reemplazable."""
 
-    def download_url(self, storage_path: str, download_token: str) -> str: ...
+    def upload(self, key: str, local_path: Path, content_type: str) -> None: ...
+
+    def verify(self, key: str, size_bytes: int) -> None:
+        """Lanza `PublicationError` si el objeto no existe o su tamaño no coincide."""
+
+    def presigned_get_url(self, key: str, expires_in: int) -> str:
+        """URL de solo lectura de ese objeto, válida `expires_in` segundos."""
 
 
-def storage_path(scan_id: str, name: str) -> str:
+def storage_key(scan_id: str, name: str) -> str:
     return f"scans/{scan_id}/{name}"
 
 
-class GcsStorage:
-    """Firebase Storage es un bucket de Google Cloud Storage: se escribe con la
-    cuenta de servicio del backend (`google-cloud-storage`)."""
+def describe_error(exc: BaseException) -> str:
+    """Mensaje seguro para registrar o devolver: sin URLs (llevan el identificador
+    de cuenta de R2) y sin el texto crudo del cliente, que podría incluir datos de
+    la petición."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict) and isinstance(response.get("Error"), dict):
+        code = str(response["Error"].get("Code", "desconocido"))
+        return f"{type(exc).__name__} ({code})"
+    return _URL.sub("<url>", f"{type(exc).__name__}: {exc}")[:300]
 
-    def __init__(self, bucket_name: str, credentials_path: str, timeout: float = 120.0):
-        from google.cloud import storage   # importación tardía: el backend arranca sin Firebase
 
-        self.bucket_name = bucket_name
-        self.timeout = timeout
-        self._client = storage.Client.from_service_account_json(credentials_path)
-        self._bucket = self._client.bucket(bucket_name)
+class R2Storage:
+    """Cloudflare R2 mediante su API compatible con S3."""
 
-    def upload(self, storage_path: str, local_path: Path, content_type: str, download_token: str) -> None:
-        blob = self._bucket.blob(storage_path)
-        blob.metadata = {TOKEN_METADATA_KEY: download_token}
-        blob.cache_control = "private, max-age=0, no-transform"
-        blob.upload_from_filename(str(local_path), content_type=content_type, timeout=self.timeout)
+    def __init__(self, bucket: str, endpoint: str, access_key_id: str, secret_access_key: str,
+                 timeout: float = 120.0, client: Any = None):
+        self.bucket = bucket
+        if client is None:
+            import boto3                                  # importación tardía: el backend arranca sin R2
+            from botocore.config import Config
 
-    def download_url(self, storage_path: str, download_token: str) -> str:
-        return (f"https://firebasestorage.googleapis.com/v0/b/{self.bucket_name}/o/"
-                f"{quote(storage_path, safe='')}?alt=media&token={download_token}")
+            client = boto3.client(
+                "s3", endpoint_url=endpoint, aws_access_key_id=access_key_id,
+                aws_secret_access_key=secret_access_key, region_name="auto",
+                config=Config(
+                    signature_version="s3v4", s3={"addressing_style": "path"},
+                    retries={"max_attempts": 3, "mode": "standard"},
+                    connect_timeout=10, read_timeout=timeout,
+                    # R2 no admite las sumas de verificación que boto3 añade por defecto.
+                    request_checksum_calculation="when_required",
+                    response_checksum_validation="when_required"))
+        self._client = client
+
+    def upload(self, key: str, local_path: Path, content_type: str) -> None:
+        self._client.upload_file(
+            str(local_path), self.bucket, key,
+            ExtraArgs={"ContentType": content_type, "CacheControl": "private, max-age=0, no-transform"})
+
+    def verify(self, key: str, size_bytes: int) -> None:
+        try:
+            head = self._client.head_object(Bucket=self.bucket, Key=key)
+        except Exception as exc:  # noqa: BLE001
+            raise PublicationError("OBJECT_NOT_AVAILABLE",
+                                   f"El objeto '{key}' no está disponible tras la subida ({describe_error(exc)}).") from exc
+        if int(head["ContentLength"]) != size_bytes:
+            raise PublicationError("OBJECT_SIZE_MISMATCH",
+                                   f"El objeto '{key}' mide {head['ContentLength']} bytes; se esperaban {size_bytes}.")
+
+    def presigned_get_url(self, key: str, expires_in: int) -> str:
+        return self._client.generate_presigned_url(
+            "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires_in, HttpMethod="GET")
 
     def apply_cors(self, origins: tuple[str, ...], max_age_seconds: int) -> None:
-        self._bucket.cors = cors_configuration(origins, max_age_seconds)
-        self._bucket.patch()
+        self._client.put_bucket_cors(Bucket=self.bucket,
+                                     CORSConfiguration={"CORSRules": cors_rules(origins, max_age_seconds)})
 
 
-def cors_configuration(origins: tuple[str, ...], max_age_seconds: int) -> list[dict[str, Any]]:
-    """Solo lectura (`GET`/`HEAD`) desde los orígenes del visor."""
+def cors_rules(origins: tuple[str, ...], max_age_seconds: int) -> list[dict[str, Any]]:
+    """Solo lectura (`GET`/`HEAD`) desde los orígenes del visor. Formato de la API S3."""
     if not origins:
         raise PublicationError("VIEWER_ORIGINS_MISSING",
                                "Define SCANIT_VIEWER_ORIGINS (orígenes del visor web, separados por comas).")
-    if "*" in origins:
+    if any("*" in origin for origin in origins):
         raise PublicationError("VIEWER_ORIGINS_TOO_BROAD",
                                "No se admite '*' como origen: los modelos contienen interiores de viviendas.")
-    return [{"origin": list(origins), "method": ["GET", "HEAD"], "responseHeader": CORS_RESPONSE_HEADERS,
-             "maxAgeSeconds": max_age_seconds}]
+    return [{"AllowedOrigins": list(origins), "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["Range"],
+             "ExposeHeaders": CORS_EXPOSE_HEADERS, "MaxAgeSeconds": max_age_seconds}]
 
 
-def validate_credentials_path(path: str, repository_root: Path = REPOSITORY_ROOT) -> Path:
-    """La cuenta de servicio debe existir y estar fuera del repositorio."""
-    if not path:
-        raise PublicationError("FIREBASE_CREDENTIALS_MISSING",
-                               "Falta SCANIT_FIREBASE_CREDENTIALS (ruta a la cuenta de servicio, fuera del repositorio).")
-    resolved = Path(path).expanduser().resolve()
-    if not resolved.is_file():
-        raise PublicationError("FIREBASE_CREDENTIALS_NOT_FOUND", f"No existe el archivo de credenciales: {resolved}")
-    if resolved == repository_root or repository_root in resolved.parents:
-        raise PublicationError("FIREBASE_CREDENTIALS_IN_REPOSITORY",
-                               "El archivo de credenciales está dentro del repositorio; muévelo fuera.")
-    return resolved
+def validate_ttl(seconds: int) -> int:
+    if not 1 <= seconds <= MAX_PRESIGNED_TTL_SECONDS:
+        raise PublicationError("PRESIGNED_TTL_INVALID",
+                               f"La vigencia de las URLs prefirmadas debe estar entre 1 y {MAX_PRESIGNED_TTL_SECONDS} segundos.")
+    return seconds
 
 
-def storage_from_settings(settings: Settings) -> GcsStorage | None:
-    """`None` si no hay bucket (publicación desactivada). Con bucket, exige
-    credenciales válidas y falla de forma explícita si faltan."""
-    if not settings.firebase_bucket:
+def storage_from_settings(settings: Settings) -> R2Storage | None:
+    """`None` si no hay ninguna variable `SCANIT_R2_*` (publicación desactivada).
+    Con configuración parcial falla de forma explícita, nombrando las variables
+    que faltan (nunca sus valores)."""
+    values = {name: getattr(settings, name) for name in R2_VARIABLES}
+    if not any(values.values()):
         return None
-    credentials = validate_credentials_path(settings.firebase_credentials_path)
+    missing = [variable for name, variable in R2_VARIABLES.items() if not values[name]]
+    if missing:
+        raise PublicationError("R2_CONFIG_INCOMPLETE", f"Falta configurar: {', '.join(missing)}.")
+    if not settings.r2_endpoint.startswith("https://"):
+        raise PublicationError("R2_ENDPOINT_INVALID", "SCANIT_R2_ENDPOINT debe ser una URL https://.")
+    validate_ttl(settings.presigned_url_ttl_seconds)
     try:
-        return GcsStorage(settings.firebase_bucket, str(credentials), settings.upload_timeout_seconds)
+        return R2Storage(settings.r2_bucket, settings.r2_endpoint, settings.r2_access_key_id,
+                         settings.r2_secret_access_key, settings.upload_timeout_seconds)
     except Exception as exc:  # noqa: BLE001
-        raise PublicationError("FIREBASE_CLIENT_FAILED",
-                               f"No se pudo crear el cliente de Storage: {type(exc).__name__}") from exc
+        raise PublicationError("R2_CLIENT_FAILED", f"No se pudo crear el cliente de R2: {describe_error(exc)}") from exc
 
 
 @dataclass
 class PublicationOutcome:
     status: str                       # "published" | "not_configured" | "failed"
-    urls: dict[str, str]
     error: tuple[str, str] | None = None
 
 
@@ -153,56 +202,56 @@ def _paths(settings: Settings, scan_id: str, job_id: str) -> tuple[Path, Path, P
     return output, output / MODEL_NAME, output / RESULT_NAME
 
 
+def _error(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, PublicationError):
+        return exc.error_code, exc.message
+    return "R2_UPLOAD_FAILED", describe_error(exc)
+
+
+def publish_job(store: JobStore, settings: Settings, scan_id: str, job_id: str,
+                storage: StorageBackend | None) -> PublicationOutcome:
+    """Sube `model.glb`, lo verifica, sube `result.json` (con `publication_status =
+    PUBLISHED`), lo verifica y solo entonces marca el escaneo `PUBLISHED`. Nunca
+    lanza: devuelve el resultado y deja registrado el estado. Reintentar es
+    seguro (los objetos se sobrescriben)."""
+    if storage is None:
+        return PublicationOutcome("not_configured")
+    output, glb, result_file = _paths(settings, scan_id, job_id)
+    model_key, result_key = storage_key(scan_id, MODEL_NAME), storage_key(scan_id, RESULT_NAME)
+    pending = result_file.with_suffix(".json.pending")
+    try:
+        if not glb.is_file() or not result_file.is_file():
+            raise PublicationError("ARTIFACTS_MISSING", f"Faltan model.glb o result.json en {output}.")
+        model = model_info(scan_id, glb)
+        storage.upload(model_key, glb, GLB_CONTENT_TYPE)
+        storage.verify(model_key, model["size_bytes"])          # el resultado nunca apunta a un GLB ausente
+        result = assemble_result(store, settings, scan_id, job_id, model, PublicationStatus.PUBLISHED.value)
+        pending.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        storage.upload(result_key, pending, JSON_CONTENT_TYPE)
+        storage.verify(result_key, pending.stat().st_size)
+        os.replace(pending, result_file)
+    except Exception as exc:  # noqa: BLE001 - se registra con un código explícito
+        pending.unlink(missing_ok=True)
+        code, message = _error(exc)
+        store.save_publication(scan_id, job_id, PublicationStatus.FAILED, (code, message))
+        logger.error("Escaneo %s: publicación fallida (%s)", scan_id, code)
+        return PublicationOutcome("failed", (code, message))
+    store.save_publication(scan_id, job_id, PublicationStatus.PUBLISHED)
+    logger.info("Escaneo %s: publicado", scan_id)
+    return PublicationOutcome("published")
+
+
 def _write_result(path: Path, result: dict[str, Any]) -> None:
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
 
 
-def publish_job(store: JobStore, settings: Settings, scan_id: str, job_id: str,
-                storage: StorageBackend | None) -> PublicationOutcome:
-    """Sube `model.glb` y después `result.json` (ya con `publication_status =
-    PUBLISHED` y la URL del GLB). Nunca lanza: devuelve el resultado y deja
-    registrado el estado en el `JobStore`. Reintentar reutiliza los tokens."""
-    if storage is None:
-        return PublicationOutcome("not_configured", {})
-    output, glb, result_file = _paths(settings, scan_id, job_id)
-    previous = store.get_publication(scan_id)
-    model_token = previous["model_token"] if previous else str(uuid.uuid4())
-    result_token = previous["result_token"] if previous else str(uuid.uuid4())
-    model_path, result_path = storage_path(scan_id, MODEL_NAME), storage_path(scan_id, RESULT_NAME)
-    pending = result_file.with_suffix(".json.pending")
-    try:
-        if not glb.is_file() or not result_file.is_file():
-            raise PublicationError("ARTIFACTS_MISSING", f"Faltan model.glb o result.json en {output}.")
-        storage.upload(model_path, glb, GLB_CONTENT_TYPE, model_token)
-        model_url = storage.download_url(model_path, model_token)
-        result_url = storage.download_url(result_path, result_token)
-        model = model_info(scan_id, glb) | {"url": model_url}
-        result = assemble_result(store, settings, scan_id, job_id, model, PublicationStatus.PUBLISHED.value)
-        pending.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-        storage.upload(result_path, pending, JSON_CONTENT_TYPE, result_token)
-        os.replace(pending, result_file)
-    except Exception as exc:  # noqa: BLE001 - se registra con un código explícito
-        pending.unlink(missing_ok=True)
-        code = exc.error_code if isinstance(exc, PublicationError) else "FIREBASE_UPLOAD_FAILED"
-        message = exc.message if isinstance(exc, PublicationError) else f"{type(exc).__name__}: {exc}"
-        store.save_publication(scan_id, job_id, PublicationStatus.FAILED, model_token, result_token,
-                               previous["model_url"] if previous else None,
-                               previous["result_url"] if previous else None, (code, message))
-        logger.error("Escaneo %s: publicación fallida (%s)", scan_id, code)
-        return PublicationOutcome("failed", {}, (code, message))
-    store.save_publication(scan_id, job_id, PublicationStatus.PUBLISHED, model_token, result_token,
-                           model_url, result_url)
-    logger.info("Escaneo %s: publicado en Firebase Storage", scan_id)
-    return PublicationOutcome("published", {MODEL_NAME: model_url, RESULT_NAME: result_url})
-
-
 def refresh_result(store: JobStore, settings: Settings, scan_id: str, storage: StorageBackend | None) -> None:
     """Regenera `result.json` (p. ej. tras registrar `m_real`). Si el escaneo
-    está publicado, vuelve a subir solo `result.json` con el mismo token. Un fallo
-    de subida deja `publication_status = FAILED` y el error registrado; la
-    reconstrucción no se repite. No lanza."""
+    está publicado, vuelve a subir solo `result.json`. Un fallo de subida deja
+    `publication_status = FAILED` con el error registrado; la reconstrucción no se
+    repite. No lanza."""
     job = store.completed_job(scan_id)
     if job is None:
         return
@@ -216,20 +265,16 @@ def refresh_result(store: JobStore, settings: Settings, scan_id: str, storage: S
                      and storage is not None)
         model = model_info(scan_id, glb)
         if published:
-            assert publication is not None and storage is not None
-            model["url"] = publication["model_url"]
+            assert storage is not None
             result = assemble_result(store, settings, scan_id, job_id, model, PublicationStatus.PUBLISHED.value)
             pending = result_file.with_suffix(".json.pending")
             pending.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
             try:
-                storage.upload(storage_path(scan_id, RESULT_NAME), pending, JSON_CONTENT_TYPE,
-                               publication["result_token"])
+                storage.upload(storage_key(scan_id, RESULT_NAME), pending, JSON_CONTENT_TYPE)
+                storage.verify(storage_key(scan_id, RESULT_NAME), pending.stat().st_size)
             except Exception as exc:  # noqa: BLE001
                 pending.unlink(missing_ok=True)
-                store.save_publication(
-                    scan_id, job_id, PublicationStatus.FAILED, publication["model_token"],
-                    publication["result_token"], publication["model_url"], publication["result_url"],
-                    ("FIREBASE_UPLOAD_FAILED", f"{type(exc).__name__}: {exc}"))
+                store.save_publication(scan_id, job_id, PublicationStatus.FAILED, _error(exc))
                 logger.error("Escaneo %s: no se pudo republicar result.json", scan_id)
             else:
                 os.replace(pending, result_file)
@@ -240,15 +285,22 @@ def refresh_result(store: JobStore, settings: Settings, scan_id: str, storage: S
 
 
 def current_artifacts(store: JobStore, settings: Settings, scan_id: str, job: dict[str, Any]) -> list[dict[str, Any]]:
-    """Artefactos con tamaño y hash actuales y la URL si se publicó."""
+    """Artefactos con tamaño y hash actuales, identificados por `storage_key`. No
+    llevan URL: esa se genera bajo demanda con `with_presigned_urls`."""
     output, glb, result_file = _paths(settings, scan_id, job["job_id"])
     if not (glb.is_file() and result_file.is_file()):
         return job["artifacts"]
-    publication = store.get_publication(scan_id)
-    urls: dict[str, str] = {}
-    if publication and publication["status"] == PublicationStatus.PUBLISHED.value:
-        urls = {MODEL_NAME: publication["model_url"], RESULT_NAME: publication["result_url"]}
-    return conversion_artifacts(scan_id, job["job_id"], output, settings.scan_dir(scan_id), urls)
+    return conversion_artifacts(scan_id, job["job_id"], output, settings.scan_dir(scan_id))
+
+
+def with_presigned_urls(artifacts: list[dict[str, Any]], storage: StorageBackend, expires_in: int,
+                        now: datetime | None = None) -> list[dict[str, Any]]:
+    """Copia de los artefactos con `url` prefirmada y `url_expires_at`. Efímeras:
+    solo para la respuesta; no se guardan ni se registran."""
+    expires_in = validate_ttl(expires_in)
+    expires_at = ((now or datetime.now(timezone.utc)) + timedelta(seconds=expires_in)).isoformat(timespec="seconds")
+    return [{**artifact, "url": storage.presigned_get_url(artifact["storage_key"], expires_in),
+             "url_expires_at": expires_at} for artifact in artifacts]
 
 
 # --- Línea de comandos ---------------------------------------------------------------
@@ -268,10 +320,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         storage = storage_from_settings(settings)
         if storage is None:
-            raise PublicationError("FIREBASE_NOT_CONFIGURED", "Define SCANIT_FIREBASE_BUCKET y las credenciales.")
+            raise PublicationError("R2_NOT_CONFIGURED", "Define las variables SCANIT_R2_* (ver docs/tasks/012b-r2-migration.md).")
         if args.command == "cors":
-            storage.apply_cors(settings.viewer_origins, settings.cors_max_age_seconds)
-            print(f"CORS aplicado a {settings.firebase_bucket} para {', '.join(settings.viewer_origins)}")
+            try:
+                storage.apply_cors(settings.viewer_origins, settings.cors_max_age_seconds)
+            except PublicationError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise PublicationError("R2_CORS_FAILED", f"No se pudo aplicar el CORS: {describe_error(exc)}") from exc
+            print(f"CORS aplicado al bucket para {', '.join(settings.viewer_origins)}")
             return 0
         store = JobStore(settings.db_path, settings.max_job_log_chars)
         job = store.completed_job(args.scan_id)
@@ -284,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     if outcome.status != "published":
         print(f"{outcome.error[0]}: {outcome.error[1]}" if outcome.error else outcome.status, file=sys.stderr)
         return 1
-    print("Publicado: model.glb y result.json")      # las URLs son secretos de acceso: no se imprimen
+    print("Publicado: model.glb y result.json")      # las URLs prefirmadas no se imprimen
     return 0
 
 

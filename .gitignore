@@ -10,11 +10,7 @@ DerivedData/
 /ScanIt/xtool
 /ScanIt/.bsp
 
-# Credenciales y secretos (nunca en el repositorio): cuentas de servicio de Firebase/Google
-*service-account*.json
-*-firebase-adminsdk-*.json
-firebase-adminsdk*.json
-serviceAccount*.json
+# Credenciales y secretos (nunca en el repositorio): claves de R2 solo por variables de entorno
 .env
 .env.*
-.firebaserc
+*.pem

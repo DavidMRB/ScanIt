@@ -13,7 +13,7 @@ fotogramétrica, mediciones, modelos y resultados del MVP.
 - OpenCV + ArUco
 - COLMAP
 - Open3D
-- Firebase Storage para los artefactos finales
+- Cloudflare R2 (bucket privado, API S3-compatible) para los artefactos finales
 
 ## Flujo sin LiDAR
 
@@ -94,7 +94,7 @@ COMPLETED / FAILED
 ```
 
 Para el desarrollo local, `JobStore` se implementa con SQLite y los archivos de
-procesamiento permanecen en disco local. Firebase Storage solo recibe el GLB y
+procesamiento permanecen en disco local. Cloudflare R2 solo recibe el GLB y
 `result.json` finales.
 
 Cada job debe registrar:

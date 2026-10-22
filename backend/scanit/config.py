@@ -4,7 +4,7 @@ docs/MVP-SCOPE.md); los valores por defecto son supuestos iniciales."""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -102,17 +102,21 @@ class Settings:
     worker_poll_seconds: float = 1.0
     max_job_log_chars: int = 20000
 
-    # Firebase Storage (Task 012). Todo viene del entorno; nada sensible se
-    # escribe aquí ni en el repositorio. Sin bucket, la publicación queda
-    # desactivada de forma explícita (`publication_status = NOT_PUBLISHED`).
-    firebase_bucket: str = ""                    # SCANIT_FIREBASE_BUCKET
-    # Ruta a la cuenta de servicio, FUERA del repositorio: SCANIT_FIREBASE_CREDENTIALS
-    # (o la estándar GOOGLE_APPLICATION_CREDENTIALS). Es una ruta, nunca el contenido.
-    firebase_credentials_path: str = ""
+    # Almacenamiento de artefactos: Cloudflare R2, API compatible con S3 (Tasks 012/012b).
+    # Todo viene del entorno; nada sensible se escribe aquí ni en el repositorio. Sin ninguna
+    # variable `SCANIT_R2_*` la publicación queda desactivada de forma explícita
+    # (`publication_status = NOT_PUBLISHED`); con la configuración incompleta el arranque falla.
+    r2_bucket: str = ""                          # SCANIT_R2_BUCKET (bucket PRIVADO)
+    r2_endpoint: str = ""                        # SCANIT_R2_ENDPOINT, p. ej. https://<cuenta>.r2.cloudflarestorage.com
+    # Secretos: `repr=False` evita que aparezcan al imprimir o registrar `Settings`.
+    r2_access_key_id: str = field(default="", repr=False)        # SCANIT_R2_ACCESS_KEY_ID
+    r2_secret_access_key: str = field(default="", repr=False)    # SCANIT_R2_SECRET_ACCESS_KEY
     # Orígenes del visor web que pueden leer el bucket (CORS): SCANIT_VIEWER_ORIGINS, separados por comas.
     viewer_origins: tuple[str, ...] = ()
     cors_max_age_seconds: int = 3600
     upload_timeout_seconds: float = 120.0
+    # Vigencia de las URLs prefirmadas que genera `GET /models` bajo demanda (máximo de S3/R2: 7 días).
+    presigned_url_ttl_seconds: int = 900
 
     @property
     def db_path(self) -> Path:
@@ -125,16 +129,17 @@ class Settings:
     def from_env(cls) -> "Settings":
         """`SCANIT_DATA_DIR` cambia el directorio de datos. El host/puerto se
         fijan al lanzar uvicorn; nunca se expone a Internet. La configuración de
-        Firebase se lee de variables de entorno (ver los campos `firebase_*`)."""
+        R2 se lee de variables de entorno (ver los campos `r2_*`)."""
         overrides: dict[str, object] = {}
         if data_dir := os.environ.get("SCANIT_DATA_DIR"):
             overrides["data_dir"] = Path(data_dir)
-        if bucket := os.environ.get("SCANIT_FIREBASE_BUCKET", "").strip():
-            overrides["firebase_bucket"] = bucket
-        credentials = (os.environ.get("SCANIT_FIREBASE_CREDENTIALS")
-                       or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
-        if credentials:
-            overrides["firebase_credentials_path"] = credentials
+        for field_name, variable in (("r2_bucket", "SCANIT_R2_BUCKET"), ("r2_endpoint", "SCANIT_R2_ENDPOINT"),
+                                     ("r2_access_key_id", "SCANIT_R2_ACCESS_KEY_ID"),
+                                     ("r2_secret_access_key", "SCANIT_R2_SECRET_ACCESS_KEY")):
+            if value := os.environ.get(variable, "").strip():
+                overrides[field_name] = value
+        if ttl := os.environ.get("SCANIT_PRESIGNED_URL_TTL_SECONDS", "").strip():
+            overrides["presigned_url_ttl_seconds"] = int(ttl)
         origins = tuple(o.strip().rstrip("/") for o in os.environ.get("SCANIT_VIEWER_ORIGINS", "").split(",")
                         if o.strip())
         if origins:

@@ -1,14 +1,15 @@
-# Firebase Storage y `result.json`
+# Almacenamiento de artefactos (Cloudflare R2) y `result.json`
 
-El MVP solo publica los artefactos finales:
+El MVP solo publica los artefactos finales en un bucket **privado** de Cloudflare R2
+(API S3-compatible):
 
 ```text
 scans/{scan_id}/model.glb
 scans/{scan_id}/result.json
 ```
 
-El backend usa una cuenta de servicio mediante variables de entorno. Nunca se
-incluye la cuenta en el repositorio ni en la app.
+El backend usa claves de acceso de R2 mediante variables de entorno (`SCANIT_R2_*`).
+Nunca se incluyen en el repositorio, en la app ni en el visor.
 
 `result.json` debe incluir:
 
@@ -25,7 +26,7 @@ incluye la cuenta en el repositorio ni en la app.
   "metric_status": "validated",
   "spatial_result": {},
   "measurements": [],
-  "model": {"format": "glb", "path": "scans/scan-123/model.glb"}
+  "model": {"format": "glb", "storage_key": "scans/scan-123/model.glb"}
 }
 ```
 
@@ -43,15 +44,16 @@ Los estados de la interfaz iOS no se mezclan con estos campos.
 | `unscaled` | `UNCALIBRATED` o `PENDING_REFERENCE` | `unscaled` |
 | cualquier fuente | `INVALID` | `unscaled` |
 
-El bucket debe permitir lectura desde el origen del visor web mediante CORS.
-La escritura solo la realiza el backend.
+El bucket es privado y debe permitir `GET`/`HEAD` desde el origen del visor web
+mediante CORS. La escritura solo la realiza el backend. `result.json` **nunca** contiene
+URLs prefirmadas (caducan): identifica los objetos por `storage_key`.
 
 ## Campos adicionales y publicación (Task 011)
 
 `result.json` incluye además `job_id`, `generated_at`, `scale`
 (`scale_factor`, `unit`, `board_id`, motivos), `provenance`, `dimensions` y
 `quality`. `publication_status` refleja el estado real: el backend lo escribe
-como `NOT_PUBLISHED` al generar el resultado y la subida a Storage (Task 012) lo
+como `NOT_PUBLISHED` al generar el resultado y la publicación en R2 (Tasks 012/012b) lo
 actualiza. Cada elemento de `warnings` lleva `code`, `message` y `source`
 (`scale` o `geometry`).
 
@@ -61,12 +63,22 @@ Con escala aplicada `spatial_result.coordinate_system.unit` es `"m"`; sin ella,
 insuficiente, el estado nunca es `validated` y `warnings` incluye
 `PRECHECK_INSUFFICIENT`.
 
-## Acceso y URLs (Task 012)
+## Artefactos y URLs prefirmadas (Tasks 012/012b)
 
-La lectura usa la URL de descarga de Firebase de cada archivo, con un token
-aleatorio; las reglas de Storage deniegan el acceso directo por SDK y solo el
-backend escribe. `result.json` publicado lleva `publication_status =
-"PUBLISHED"` y `model.url` (enlace al GLB). El backend devuelve las URLs en
-`GET /scans/{scan_id}/models` (`artifacts[].url`); si la publicación falla,
-`publication_status = "FAILED"` y `publication_error` describe el motivo. Las URLs
-dan acceso a interiores de viviendas: no se registran ni se comparten.
+`GET /scans/{scan_id}/models` es el contrato con el visor y la app. Cada artefacto:
+
+| Campo | Significado |
+|---|---|
+| `name`, `kind`, `content_type` | `model.glb` (`model`, `model/gltf-binary`) o `result.json` (`result`, `application/json`) |
+| `storage_key` | Clave del objeto en el bucket: `scans/{scan_id}/model.glb` o `.../result.json` |
+| `local_path`, `size_bytes`, `sha256` | Copia local y su tamaño y hash actuales |
+| `url`, `url_expires_at` | **Solo si `publication_status = PUBLISHED`**: URL prefirmada de solo lectura generada en esa petición y su caducidad |
+
+Las URLs prefirmadas (SigV4, solo `GET`) caducan (`SCANIT_PRESIGNED_URL_TTL_SECONDS`,
+900 s por defecto, máximo 7 días); no se guardan en `result.json`, en la base de datos
+ni en los logs. El visor obtiene `storage_key` y una URL fresca llamando a este
+endpoint y repite la llamada cuando caduque. Si el escaneo está `PUBLISHED` pero el
+backend no tiene R2 configurado, responde `503 STORAGE_NOT_CONFIGURED`. Si la
+publicación falló, `publication_status = "FAILED"`, no hay `url` y
+`publication_error` (`error_code`, `message`) describe el motivo. Las URLs dan acceso a
+interiores de viviendas: no se registran ni se comparten.

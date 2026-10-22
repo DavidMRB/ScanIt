@@ -26,8 +26,8 @@ Contrato de `docs/contracts/storage-and-result.md`, con la geometría de
 `docs/contracts/spatial-result.md` en `spatial_result`. Se ensambla desde lo que
 hay en disco y en el `JobStore` (`assemble_result`), de modo que se puede
 regenerar —por ejemplo tras registrar `m_real`— sin repetir la reconstrucción.
-`publication_status` refleja el estado real; la subida a Firebase es de la Task
-012.
+`publication_status` refleja el estado real; la publicación en R2 es de las Tasks
+012/012b y nunca escribe URLs en este archivo.
 """
 
 from __future__ import annotations
@@ -190,8 +190,10 @@ def _warnings(scale_result: dict[str, Any], geometry_warnings: list[dict[str, An
 
 
 def model_info(scan_id: str, glb: Path) -> dict[str, Any]:
-    """Bloque `model` de `result.json` para un GLB local."""
-    return {"format": "glb", "path": f"scans/{scan_id}/model.glb", "size_bytes": glb.stat().st_size,
+    """Bloque `model` de `result.json` para un GLB local. Identifica el objeto por
+    su `storage_key`; nunca lleva una URL (las URLs prefirmadas caducan y se
+    generan bajo demanda)."""
+    return {"format": "glb", "storage_key": f"scans/{scan_id}/model.glb", "size_bytes": glb.stat().st_size,
             "sha256": sha256_of(glb)}
 
 
@@ -244,14 +246,13 @@ def assemble_result(store: JobStore, settings: Settings, scan_id: str, job_id: s
     }
 
 
-def conversion_artifacts(scan_id: str, job_id: str, output_dir: Path, scan_dir: Path,
-                         urls: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """Artefactos del job. `storage_path` es el destino en Firebase Storage
-    (`scans/{scan_id}/...`) y `url` (solo si se publicó) el enlace de lectura."""
+def conversion_artifacts(scan_id: str, job_id: str, output_dir: Path, scan_dir: Path) -> list[dict[str, Any]]:
+    """Artefactos del job, identificados por `storage_key` (`scans/{scan_id}/...`,
+    la clave del objeto en el almacenamiento). No llevan URL: `GET /models` genera
+    una URL prefirmada bajo demanda."""
     entries = [("model.glb", "model", GLB_CONTENT_TYPE), ("result.json", "result", "application/json")]
     return [{"name": name, "kind": kind, "content_type": content_type,
              "local_path": str((output_dir / name).relative_to(scan_dir)),
-             "storage_path": f"scans/{scan_id}/{name}", "size_bytes": (output_dir / name).stat().st_size,
-             "sha256": sha256_of(output_dir / name),
-             **({"url": urls[name]} if urls and name in urls else {})}
+             "storage_key": f"scans/{scan_id}/{name}", "size_bytes": (output_dir / name).stat().st_size,
+             "sha256": sha256_of(output_dir / name)}
             for name, kind, content_type in entries]

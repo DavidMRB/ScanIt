@@ -84,7 +84,7 @@ def test_job_runs_the_whole_pipeline_and_completes_with_glb_and_result(dataset, 
     # GLB y result.json (011): el job queda COMPLETED con artefactos locales.
     models = client.get(f"/scans/{scan_id}/models").json()
     assert [a["name"] for a in models["artifacts"]] == ["model.glb", "result.json"]
-    assert models["publication_status"] == "NOT_PUBLISHED"       # la subida es de la Task 012
+    assert models["publication_status"] == "NOT_PUBLISHED"       # R2 no está configurado en la prueba
     document, binary = read_glb_document(job_dir / "output" / "model.glb")
     assert document["asset"]["extras"]["unit"] == "arbitrary_unit"
     assert document["asset"]["extras"]["metric_status"] == "unscaled"
@@ -94,7 +94,7 @@ def test_job_runs_the_whole_pipeline_and_completes_with_glb_and_result(dataset, 
     result = json.loads((job_dir / "output" / "result.json").read_text())
     assert (result["scale_source"], result["metric_status"], result["processing_status"]) == \
         ("unscaled", "unscaled", "COMPLETED")
-    assert result["model"]["path"] == f"scans/{scan_id}/model.glb"
+    assert result["model"]["storage_key"] == f"scans/{scan_id}/model.glb"
     assert result["spatial_result"]["coordinate_system"]["unit"] == "arbitrary_unit"
     assert len(result["measurements"]) == len(served["measurements"])
     assert client.get(f"/scans/{scan_id}").json()["processing_status"] == "COMPLETED"

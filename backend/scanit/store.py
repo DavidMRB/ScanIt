@@ -93,10 +93,6 @@ CREATE TABLE IF NOT EXISTS publications (
     scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
     job_id TEXT NOT NULL,
     status TEXT NOT NULL,
-    model_token TEXT NOT NULL,
-    result_token TEXT NOT NULL,
-    model_url TEXT,
-    result_url TEXT,
     error_code TEXT,
     error_message TEXT,
     updated_at TEXT NOT NULL
@@ -124,6 +120,12 @@ class JobStore:
         db = sqlite3.connect(db_path, timeout=30)
         try:
             db.execute("PRAGMA journal_mode=WAL")
+            # La Task 012 guardó tokens y URLs en `publications`; la 012b (R2) no guarda
+            # ninguno (las URLs prefirmadas se generan bajo demanda). Esa tabla solo pudo
+            # existir en bases de desarrollo, sin publicaciones reales, así que se recrea.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(publications)")}
+            if "model_token" in columns:
+                db.execute("DROP TABLE publications")
             db.executescript(SCHEMA)
         finally:
             db.close()
@@ -227,23 +229,22 @@ class JobStore:
             row = db.execute("SELECT body FROM scale_results WHERE scan_id=?", (scan_id,)).fetchone()
         return json.loads(row["body"]) if row else None
 
-    # --- Publicación en Firebase Storage (012) ---------------------------------
+    # --- Publicación en el almacenamiento de objetos (012/012b) -------------------
 
     def get_publication(self, scan_id: str) -> dict[str, Any] | None:
         with self._read() as db:
             row = db.execute("SELECT * FROM publications WHERE scan_id=?", (scan_id,)).fetchone()
         return dict(row) if row else None
 
-    def save_publication(self, scan_id: str, job_id: str, status: PublicationStatus, model_token: str,
-                         result_token: str, model_url: str | None = None, result_url: str | None = None,
+    def save_publication(self, scan_id: str, job_id: str, status: PublicationStatus,
                          error: tuple[str, str] | None = None) -> None:
         """Registra el resultado del último intento de publicación y actualiza
-        `publication_status` del escaneo. Los tokens se conservan entre intentos
-        para que los enlaces ya compartidos sigan válidos."""
+        `publication_status` del escaneo. No guarda URLs: las URLs prefirmadas se
+        generan bajo demanda y caducan."""
         with self._tx() as db:
-            db.execute("INSERT OR REPLACE INTO publications VALUES (?,?,?,?,?,?,?,?,?,?)",
-                       (scan_id, job_id, status.value, model_token, result_token, model_url, result_url,
-                        error[0] if error else None, error[1] if error else None, utcnow()))
+            db.execute("INSERT OR REPLACE INTO publications VALUES (?,?,?,?,?,?)",
+                       (scan_id, job_id, status.value, error[0] if error else None,
+                        error[1] if error else None, utcnow()))
             db.execute("UPDATE scans SET publication_status=? WHERE scan_id=?", (status.value, scan_id))
 
     def list_aruco_observations(self, scan_id: str) -> list[dict[str, Any]]:

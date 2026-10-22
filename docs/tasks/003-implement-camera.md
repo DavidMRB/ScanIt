@@ -37,7 +37,7 @@ ARKit debe ser la fuente de verdad del frame fotogramétrico.
 
 - COLMAP;
 - Open3D;
-- Firebase;
+- almacenamiento remoto (Cloudflare R2);
 - visor 3D;
 - detección ArUco en iOS.
 

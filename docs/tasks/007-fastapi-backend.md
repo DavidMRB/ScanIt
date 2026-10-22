@@ -47,7 +47,7 @@ Crear la API base y la infraestructura mínima para ejecutar reconstrucciones co
 - Un job puede pasar por `QUEUED` y ser recogido por un worker.
 - La API no queda bloqueada esperando COLMAP.
 - Los estados `calibration_status` y `processing_status` son independientes;
-  `publication_status` registra la publicación en Firebase Storage.
+  `publication_status` registra la publicación en Cloudflare R2.
 
 ## Implementación
 

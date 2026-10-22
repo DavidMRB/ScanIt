@@ -25,7 +25,7 @@ Conectar el flujo completo del iPhone 14 desde captura guiada hasta resultado.
 11. Registrar referencias reales.
 12. Calcular mediciones/error.
 13. Generar modelos.
-14. Publicar `model.glb` y `result.json` en Firebase Storage.
+14. Publicar `model.glb` y `result.json` en Cloudflare R2.
 15. Visualizar en iPhone y web.
 
 RoomPlan, Firestore, USDZ y RealityKit nativo quedan fuera de esta task y del

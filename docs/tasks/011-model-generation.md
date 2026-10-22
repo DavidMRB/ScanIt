@@ -37,7 +37,7 @@ Three.js dentro de `WKWebView`.
 ## Implementación
 
 `backend/scanit/export.py`, `conversion_stage` en `worker.py` (estado `CONVERTING`).
-Alcance estricto: GLB y `result.json` en disco local; la subida a Firebase y las
+Alcance estricto: GLB y `result.json` en disco local; la publicación en R2 y las
 reglas/CORS son de la Task 012, el visor de las 013-015.
 
 - GLB (glTF 2.0 binario) con un exportador mínimo propio: una malla con
@@ -67,7 +67,7 @@ reglas/CORS son de la Task 012, el visor de las 013-015.
   `RESULT_INPUTS_MISSING`.
 - El pipeline deja de terminar en `PIPELINE_NOT_IMPLEMENTED`: un job con
   reconstrucción válida termina `COMPLETED` (el cierre lo hace la etapa de
-  publicación de la Task 012).
+  publicación de las Tasks 012/012b).
 - Decisión de la 006d: si el usuario continúa tras una comprobación previa
   insuficiente, la escala nunca queda `VALIDATED` (`cap_after_failed_precheck` en
   `scale.py`): se rebaja a `REFERENCE_DETECTED` / `approximate` con el motivo

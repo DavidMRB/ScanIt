@@ -90,8 +90,10 @@ struct MeasurementsResponse: Decodable, Sendable, Equatable {
     let measurements: [Measurement]
 }
 
-/// `GET /scans/{id}/models`. La forma de cada artefacto la fija la Task 012
-/// (Firebase Storage); hasta entonces se conserva como JSON genérico.
+/// `GET /scans/{id}/models`. Cada artefacto lleva `storage_key` y, si está
+/// publicado, `url` y `url_expires_at`: una URL prefirmada de Cloudflare R2
+/// generada en esa petición (caduca; se vuelve a pedir). Se conserva como JSON
+/// genérico hasta que el visor (Tasks 013-014) lo consuma.
 struct ModelsResponse: Decodable, Sendable, Equatable {
     let scanId: String
     let publicationStatus: PublicationStatus

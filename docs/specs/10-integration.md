@@ -25,7 +25,7 @@ Mediciones
  ↓
 GLB
  ↓
-Firebase
+Cloudflare R2 (URLs prefirmadas)
  ↙      ↘
 Web    iPhone
 ```
@@ -38,5 +38,5 @@ no depende del visor.
 
 ## Reproducibilidad
 Deben conservarse localmente los frames y metadatos de fotogrametría,
-calibración, parámetros de procesamiento y referencias reales. Firebase Storage
+calibración, parámetros de procesamiento y referencias reales. Cloudflare R2
 solo publica el GLB y `result.json` finales.

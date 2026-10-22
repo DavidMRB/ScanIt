@@ -19,7 +19,8 @@ from .colmap import validate_job_parameters
 from .config import Settings
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .measurements import apply_references
-from .publication import StorageBackend, current_artifacts, refresh_result, storage_from_settings
+from .publication import (StorageBackend, current_artifacts, refresh_result, storage_from_settings,
+                          with_presigned_urls)
 from .schemas import (
     FrameBatchMetadata,
     FrameBatchResponse,
@@ -341,7 +342,7 @@ def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, re
                               background: BackgroundTasks) -> MeasurementReference:
     """Registra `m_real`. El error se calcula al leer `GET /measurements`. Si el
     escaneo ya tiene un job completado, `result.json` se regenera en segundo plano
-    y, si está publicado, se vuelve a subir (Task 012); la respuesta no espera."""
+    y, si está publicado, se vuelve a subir (Tasks 012/012b); la respuesta no espera."""
     store = _store(request)
     _scan_or_404(store, scan_id)
     reference = MeasurementReference(**store.add_measurement_reference(
@@ -352,26 +353,33 @@ def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, re
 
 @router.get("/scans/{scan_id}/models", response_model=ModelsResponse)
 def get_models(scan_id: str, request: Request) -> ModelsResponse:
+    """Artefactos del job, identificados por `storage_key`. Si el escaneo está
+    publicado, cada artefacto lleva una URL prefirmada de solo lectura generada
+    **en esta petición** (`url`, `url_expires_at`): caducan, no se almacenan y no
+    se registran. Así obtiene el visor acceso al bucket privado."""
     store, settings = _store(request), _settings(request)
     scan = _scan_or_404(store, scan_id)
     job = store.completed_job(scan_id)
     if job is None:
         raise not_found("MODEL_NOT_READY", "El escaneo todavía no tiene un job completado.")
+    artifacts = current_artifacts(store, settings, scan_id, job)
+    status = PublicationStatus(scan["publication_status"])
+    if status == PublicationStatus.PUBLISHED:
+        storage = request.app.state.storage
+        if storage is None:
+            raise ApiError(503, "STORAGE_NOT_CONFIGURED",
+                           "El escaneo está publicado, pero este backend no tiene R2 configurado para firmar URLs.")
+        artifacts = with_presigned_urls(artifacts, storage, settings.presigned_url_ttl_seconds)
     publication = store.get_publication(scan_id)
     error = publication and publication["error_code"] and {
         "error_code": publication["error_code"], "message": publication["error_message"]}
-    return ModelsResponse(
-        scan_id=scan_id,
-        publication_status=PublicationStatus(scan["publication_status"]),
-        job_id=job["job_id"],
-        artifacts=current_artifacts(store, settings, scan_id, job),
-        publication_error=error or None,
-    )
+    return ModelsResponse(scan_id=scan_id, publication_status=status, job_id=job["job_id"],
+                          artifacts=artifacts, publication_error=error or None)
 
 
 def create_app(settings: Settings | None = None, storage: StorageBackend | None = None) -> FastAPI:
     """`storage` permite inyectar un almacenamiento (pruebas); por defecto se crea
-    el de Firebase si hay bucket configurado, y la configuración incorrecta falla
+    el de R2 si hay variables `SCANIT_R2_*`, y la configuración incorrecta falla
     al arrancar."""
     settings = settings or Settings.from_env()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

@@ -17,8 +17,8 @@ python --version
 colmap -h
 ```
 
-Las credenciales de Firebase se suministran mediante variables de entorno o un
-archivo local ignorado por git.
+Las credenciales de Cloudflare R2 se suministran mediante variables de entorno
+(`SCANIT_R2_*`), nunca en un archivo del repositorio.
 
 ## Estado verificado
 
@@ -60,19 +60,20 @@ reenviar el puerto de Windows a WSL2 y abrir el firewall. La app declara
 `NSAllowsLocalNetworking` (HTTP solo hacia la red local) y
 `NSLocalNetworkUsageDescription`. Sin verificar en el dispositivo.
 
-## Firebase Storage (Task 012)
+## Cloudflare R2 (Tasks 012/012b)
 
-La publicación es opcional y se activa solo con variables de entorno; sin ellas
-el backend funciona igual y los escaneos quedan `NOT_PUBLISHED`.
+La publicación es opcional y se activa solo con variables de entorno; sin ellas el
+backend funciona igual y los escaneos quedan `NOT_PUBLISHED`. Con configuración
+parcial, el arranque falla con `R2_CONFIG_INCOMPLETE`.
 
 | Variable | Contenido |
 |---|---|
-| `SCANIT_FIREBASE_BUCKET` | Bucket, p. ej. `<proyecto>.firebasestorage.app` |
-| `SCANIT_FIREBASE_CREDENTIALS` | **Ruta** a la cuenta de servicio JSON, fuera del repositorio |
+| `SCANIT_R2_BUCKET` | Bucket **privado** |
+| `SCANIT_R2_ENDPOINT` | `https://<account_id>.r2.cloudflarestorage.com` |
+| `SCANIT_R2_ACCESS_KEY_ID`, `SCANIT_R2_SECRET_ACCESS_KEY` | Token de API de R2 |
 | `SCANIT_VIEWER_ORIGINS` | Orígenes del visor web para CORS, separados por comas |
+| `SCANIT_PRESIGNED_URL_TTL_SECONDS` | Opcional (900 por defecto) |
 
-Nunca guardes la cuenta de servicio ni tokens en el repositorio, en la app iOS
-ni en el visor. El backend rechaza una ruta de credenciales dentro del
-repositorio. Cloud Storage for Firebase requiere el plan Blaze: configura un
-presupuesto con alertas (MVP-SCOPE §10). Pasos y comandos en
-`docs/tasks/012-firebase.md`. Sin verificar contra Firebase real.
+Nunca guardes las claves en el repositorio, en la app iOS ni en el visor. Mantén el
+acceso público del bucket desactivado. Pasos y comprobaciones pendientes con
+Cloudflare real en `docs/tasks/012b-r2-migration.md`. Sin verificar contra R2 real.

@@ -25,7 +25,7 @@ Dentro del MVP:
 - FastAPI, worker, SQLite, COLMAP y Open3D;
 - mediciones, `M_real`, error absoluto y relativo;
 - GLB y `result.json`;
-- Firebase Storage para los artefactos finales;
+- Cloudflare R2 (bucket privado, API S3-compatible) para los artefactos finales;
 - visor Three.js reutilizado en iOS mediante `WKWebView`.
 
 Fuera del MVP: RoomPlan, Firestore, USDZ, RealityKit nativo, autenticación y
@@ -48,4 +48,4 @@ despliegue en la nube.
 ## Validación
 
 Cada task debe incluir los comandos ejecutados, el resultado esperado y las
-limitaciones que el agente no pudo verificar en iPhone, GPU o Firebase.
+limitaciones que el agente no pudo verificar en iPhone, GPU o Cloudflare R2.

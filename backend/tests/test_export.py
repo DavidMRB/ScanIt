@@ -121,7 +121,7 @@ def stored(rect_result, tmp_path):  # noqa: F811
 
 def test_result_json_follows_the_contract(stored):
     settings, client, store, scan_id = stored
-    model = {"format": "glb", "path": f"scans/{scan_id}/model.glb"}
+    model = {"format": "glb", "storage_key": f"scans/{scan_id}/model.glb"}
     result = assemble_result(store, settings, scan_id, "job-1", model)
     json.dumps(result)
     # docs/contracts/storage-and-result.md
@@ -144,7 +144,7 @@ def test_result_json_follows_the_contract(stored):
 
 def test_result_json_can_be_regenerated_with_m_real(stored):
     settings, client, store, scan_id = stored
-    model = {"format": "glb", "path": f"scans/{scan_id}/model.glb"}
+    model = {"format": "glb", "storage_key": f"scans/{scan_id}/model.glb"}
     first = assemble_result(store, settings, scan_id, "job-1", model)
     assert all(m["error_status"] == "no_reference" for m in first["measurements"])
     client.post(f"/scans/{scan_id}/measurement-references", json={"measurement_id": "room-height", "m_real": 2.4})
@@ -160,7 +160,7 @@ def test_unscaled_result_keeps_arbitrary_unit(stored, rect_result):  # noqa: F81
     store.save_scale_result(scan_id, "job-1", {"scale_source": "unscaled", "calibration_status": "UNCALIBRATED",
                                                "metric_status": "unscaled", "scale_factor": None, "reasons": []},
                             S.UNSCALED, C.UNCALIBRATED)
-    result = assemble_result(store, settings, scan_id, "job-1", {"format": "glb", "path": "p"})
+    result = assemble_result(store, settings, scan_id, "job-1", {"format": "glb", "storage_key": "p"})
     assert (result["scale_source"], result["metric_status"]) == ("unscaled", "unscaled")
     assert result["scale"]["scale_factor"] is None
 
@@ -181,7 +181,7 @@ def test_artifact_entries(tmp_path):
     (output / "result.json").write_text("{}")
     artifacts = conversion_artifacts("scan-x", "job-1", output, scan_dir)
     assert [a["name"] for a in artifacts] == ["model.glb", "result.json"]
-    assert artifacts[0]["storage_path"] == "scans/scan-x/model.glb" and artifacts[0]["kind"] == "model"
+    assert artifacts[0]["storage_key"] == "scans/scan-x/model.glb" and artifacts[0]["kind"] == "model"
     assert artifacts[0]["content_type"] == "model/gltf-binary" and artifacts[0]["size_bytes"] == 3
     assert artifacts[0]["sha256"] == sha256_of(output / "model.glb")
     assert artifacts[1]["local_path"].replace("\\", "/") == "jobs/job-1/output/result.json"

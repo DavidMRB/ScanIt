@@ -43,7 +43,7 @@ ScanIt deberá:
 11. Generar modelos GLB navegables.
 12. Permitir visualización en iPhone mediante `WKWebView` y en web.
 13. Persistir localmente estados, resultados y artefactos de procesamiento.
-14. Publicar GLB y `result.json` en Firebase Storage.
+14. Publicar GLB y `result.json` en Cloudflare R2 (bucket privado).
 15. Ejecutar reconstrucciones largas mediante trabajos asíncronos.
 16. Validar experimentalmente precisión, robustez y repetibilidad.
 
@@ -398,7 +398,7 @@ API
 | Detección métrica | OpenCV + ArUco en backend |
 | Backend | Python + FastAPI |
 | Persistencia local | SQLite + disco |
-| Publicación final | Firebase Storage |
+| Publicación final | Cloudflare R2 (bucket privado, URLs prefirmadas) |
 | Web | Three.js |
 | Modelo web | GLB/glTF |
 | Modelo iPhone | GLB en `WKWebView` |
@@ -441,7 +441,7 @@ La arquitectura no debe depender de que toda reconstrucción densa quepa en 4 GB
 12. Implementar mediciones, referencias reales y error.
 13. Validar el punto de control métrico.
 14. Generar modelos GLB.
-15. Integrar Firebase Storage.
+15. Integrar el almacenamiento de objetos (Cloudflare R2).
 16. Crear visor web.
 17. Crear visor iPhone con `WKWebView`.
 18. Implementar navegación 3D.

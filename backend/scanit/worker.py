@@ -38,7 +38,7 @@ class JobContext:
     store: JobStore
     settings: Settings
     job: dict[str, Any]
-    # Almacenamiento de publicación (Task 012); `None` si Firebase no está configurado.
+    # Almacenamiento de publicación (Tasks 012/012b); `None` si R2 no está configurado.
     storage: StorageBackend | None = None
 
     @property
@@ -165,21 +165,21 @@ def conversion_stage(ctx: JobContext, colmap_workspace: Path, geometry: Geometry
 
 
 def publication_stage(ctx: JobContext, colmap_workspace: Path) -> list[dict[str, Any]]:
-    """Publica `model.glb` y `result.json` en Firebase Storage (Task 012) y
+    """Publica `model.glb` y `result.json` en Cloudflare R2 (Tasks 012/012b) y
     cierra el job `COMPLETED`. Un fallo de publicación **no** hace fallar el job:
     `processing_status` y `publication_status` son independientes, y el error
-    queda en `GET /models › publication_error`. Sin Firebase configurado el
-    escaneo sigue `NOT_PUBLISHED`. Los enlaces no se escriben en el log."""
+    queda en `GET /models › publication_error`. Sin R2 configurado el
+    escaneo sigue `NOT_PUBLISHED`. No se genera ni se escribe ninguna URL."""
     ctx.set_status(ProcessingStatus.CONVERTING, "publish")
     scan_id, job_id = ctx.job["scan_id"], ctx.job["job_id"]
     outcome = publish_job(ctx.store, ctx.settings, scan_id, job_id, ctx.storage)
     if outcome.status == "published":
-        ctx.log("Publicación: model.glb y result.json subidos a Firebase Storage")
+        ctx.log("Publicación: model.glb y result.json subidos y verificados en R2")
     elif outcome.status == "failed" and outcome.error:
         ctx.log(f"Publicación fallida: {outcome.error[0]}: {outcome.error[1]}")
     else:
-        ctx.log("Publicación desactivada (Firebase no configurado): los artefactos quedan solo en disco local")
-    artifacts = conversion_artifacts(scan_id, job_id, colmap_workspace.parent / "output", ctx.scan_dir, outcome.urls)
+        ctx.log("Publicación desactivada (R2 no configurado): los artefactos quedan solo en disco local")
+    artifacts = conversion_artifacts(scan_id, job_id, colmap_workspace.parent / "output", ctx.scan_dir)
     ctx.complete(artifacts)
     return artifacts
 
@@ -187,7 +187,7 @@ def publication_stage(ctx: JobContext, colmap_workspace: Path) -> list[dict[str,
 def colmap_pipeline(ctx: JobContext) -> None:
     """Pipeline completo del MVP: COLMAP (008), escala (006c), geometría (009),
     mediciones (010) y GLB + `result.json` (011). Termina con el job `COMPLETED`;
-    la subida a Firebase (012) queda fuera."""
+    la publicación en R2 (012/012b) cierra el job."""
     params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
@@ -232,7 +232,7 @@ def main() -> None:
     except PublicationError as exc:
         raise SystemExit(f"{exc.error_code}: {exc.message}") from exc
     if storage is None:
-        logger.warning("Firebase no configurado (SCANIT_FIREBASE_BUCKET): no se publicará nada")
+        logger.warning("R2 no configurado (variables SCANIT_R2_*): no se publicará nada")
     store = JobStore(settings.db_path, settings.max_job_log_chars)
     for job_id in store.fail_interrupted_jobs():
         logger.warning("Job %s marcado como WORKER_INTERRUPTED", job_id)
