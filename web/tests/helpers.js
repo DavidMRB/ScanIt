@@ -66,8 +66,13 @@ export function fakeBackend({ glb = 'room-mesh.glb', result = 'result-validated.
 
 /** Renderer falso: jsdom no tiene WebGL. Lo demás (escena, cámara, controles) es Three.js real. */
 export function fakeRenderer() {
+  const domElement = document.createElement('canvas');
+  // jsdom no implementa la captura de puntero que usa OrbitControls.
+  domElement.setPointerCapture = () => {};
+  domElement.releasePointerCapture = () => {};
+  domElement.hasPointerCapture = () => false;
   return {
-    domElement: document.createElement('canvas'),
+    domElement,
     setSize: vi.fn(),
     setPixelRatio: vi.fn(),
     render: vi.fn(),

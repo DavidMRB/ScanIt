@@ -13,11 +13,641 @@
     "cloud_source": "sparse"
   },
   "spatial_result": {
+    "schema_version": "1.0",
     "coordinate_system": {
       "name": "scanit-right-handed-y-up",
-      "unit": "m"
+      "unit": "m",
+      "origin": "reconstruction_origin",
+      "source_conversion": "arkit_colmap_opencv_open3d_to_scanit"
+    },
+    "surfaces": [
+      {
+        "id": "floor-1",
+        "kind": "floor",
+        "vertices": [
+          [
+            0,
+            0.0,
+            5.0
+          ],
+          [
+            4.0,
+            0.0,
+            5.0
+          ],
+          [
+            4.0,
+            0.0,
+            0
+          ],
+          [
+            0,
+            0.0,
+            0
+          ]
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "id": "ceiling-1",
+        "kind": "ceiling",
+        "vertices": [
+          [
+            0,
+            2.5,
+            0
+          ],
+          [
+            4.0,
+            2.5,
+            0
+          ],
+          [
+            4.0,
+            2.5,
+            5.0
+          ],
+          [
+            0,
+            2.5,
+            5.0
+          ]
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      {
+        "id": "wall-1",
+        "kind": "wall",
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "vertices": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            4.0,
+            0,
+            0
+          ],
+          [
+            4.0,
+            2.5,
+            0
+          ],
+          [
+            0,
+            2.5,
+            0
+          ]
+        ]
+      },
+      {
+        "id": "wall-2",
+        "kind": "wall",
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "vertices": [
+          [
+            4.0,
+            0,
+            0
+          ],
+          [
+            4.0,
+            0,
+            5.0
+          ],
+          [
+            4.0,
+            2.5,
+            5.0
+          ],
+          [
+            4.0,
+            2.5,
+            0
+          ]
+        ]
+      },
+      {
+        "id": "wall-3",
+        "kind": "wall",
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "vertices": [
+          [
+            4.0,
+            0,
+            5.0
+          ],
+          [
+            0,
+            0,
+            5.0
+          ],
+          [
+            0,
+            2.5,
+            5.0
+          ],
+          [
+            4.0,
+            2.5,
+            5.0
+          ]
+        ]
+      },
+      {
+        "id": "wall-4",
+        "kind": "wall",
+        "normal": [
+          0,
+          0,
+          1
+        ],
+        "vertices": [
+          [
+            0,
+            0,
+            5.0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            2.5,
+            0
+          ],
+          [
+            0,
+            2.5,
+            5.0
+          ]
+        ]
+      }
+    ],
+    "segments": [
+      {
+        "id": "wall-1-base",
+        "kind": "wall_base",
+        "surface_ids": [
+          "wall-1"
+        ],
+        "start": [
+          0,
+          0.0,
+          0
+        ],
+        "end": [
+          4.0,
+          0.0,
+          0
+        ],
+        "endpoints": "corners"
+      },
+      {
+        "id": "wall-2-base",
+        "kind": "wall_base",
+        "surface_ids": [
+          "wall-2"
+        ],
+        "start": [
+          4.0,
+          0.0,
+          0
+        ],
+        "end": [
+          4.0,
+          0.0,
+          5.0
+        ],
+        "endpoints": "corners"
+      },
+      {
+        "id": "wall-3-base",
+        "kind": "wall_base",
+        "surface_ids": [
+          "wall-3"
+        ],
+        "start": [
+          4.0,
+          0.0,
+          5.0
+        ],
+        "end": [
+          0,
+          0.0,
+          5.0
+        ],
+        "endpoints": "corners"
+      },
+      {
+        "id": "wall-4-base",
+        "kind": "wall_base",
+        "surface_ids": [
+          "wall-4"
+        ],
+        "start": [
+          0,
+          0.0,
+          5.0
+        ],
+        "end": [
+          0,
+          0.0,
+          0
+        ],
+        "endpoints": "corners"
+      }
+    ],
+    "measurement_points": [
+      {
+        "id": "corner-1-floor",
+        "kind": "corner",
+        "position": [
+          0,
+          0.0,
+          0
+        ],
+        "surface_ids": [
+          "wall-4",
+          "wall-1"
+        ]
+      },
+      {
+        "id": "corner-1-ceiling",
+        "kind": "corner",
+        "position": [
+          0,
+          2.5,
+          0
+        ],
+        "surface_ids": [
+          "wall-4",
+          "wall-1"
+        ]
+      },
+      {
+        "id": "corner-2-floor",
+        "kind": "corner",
+        "position": [
+          4.0,
+          0.0,
+          0
+        ],
+        "surface_ids": [
+          "wall-1",
+          "wall-2"
+        ]
+      },
+      {
+        "id": "corner-2-ceiling",
+        "kind": "corner",
+        "position": [
+          4.0,
+          2.5,
+          0
+        ],
+        "surface_ids": [
+          "wall-1",
+          "wall-2"
+        ]
+      },
+      {
+        "id": "corner-3-floor",
+        "kind": "corner",
+        "position": [
+          4.0,
+          0.0,
+          5.0
+        ],
+        "surface_ids": [
+          "wall-2",
+          "wall-3"
+        ]
+      },
+      {
+        "id": "corner-3-ceiling",
+        "kind": "corner",
+        "position": [
+          4.0,
+          2.5,
+          5.0
+        ],
+        "surface_ids": [
+          "wall-2",
+          "wall-3"
+        ]
+      },
+      {
+        "id": "corner-4-floor",
+        "kind": "corner",
+        "position": [
+          0,
+          0.0,
+          5.0
+        ],
+        "surface_ids": [
+          "wall-3",
+          "wall-4"
+        ]
+      },
+      {
+        "id": "corner-4-ceiling",
+        "kind": "corner",
+        "position": [
+          0,
+          2.5,
+          5.0
+        ],
+        "surface_ids": [
+          "wall-3",
+          "wall-4"
+        ]
+      }
+    ],
+    "bounds": {
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "max": [
+        4.0,
+        2.5,
+        5.0
+      ]
     }
   },
+  "measurements": [
+    {
+      "measurement_id": "wall-1-length",
+      "type": "length",
+      "label": "Longitud de wall-1",
+      "value": 4.0,
+      "unit": "m",
+      "value_m": 4.0,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": {
+        "start": [
+          0,
+          0.0,
+          0
+        ],
+        "end": [
+          4.0,
+          0.0,
+          0
+        ]
+      },
+      "surface_ids": [
+        "wall-1"
+      ],
+      "segment_id": "wall-1-base",
+      "m_real": 4.05,
+      "reference_id": "ref-1",
+      "absolute_error_m": 0.04999999999999982,
+      "relative_error_percent": 1.2345679012345634,
+      "error_status": "computed"
+    },
+    {
+      "measurement_id": "wall-2-length",
+      "type": "length",
+      "label": "Longitud de wall-2",
+      "value": 5.0,
+      "unit": "m",
+      "value_m": 5.0,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": {
+        "start": [
+          4.0,
+          0.0,
+          0
+        ],
+        "end": [
+          4.0,
+          0.0,
+          5.0
+        ]
+      },
+      "surface_ids": [
+        "wall-2"
+      ],
+      "segment_id": "wall-2-base",
+      "m_real": null,
+      "reference_id": null,
+      "absolute_error_m": null,
+      "relative_error_percent": null,
+      "error_status": "no_reference"
+    },
+    {
+      "measurement_id": "wall-3-length",
+      "type": "length",
+      "label": "Longitud de wall-3",
+      "value": 4.0,
+      "unit": "m",
+      "value_m": 4.0,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": {
+        "start": [
+          4.0,
+          0.0,
+          5.0
+        ],
+        "end": [
+          0,
+          0.0,
+          5.0
+        ]
+      },
+      "surface_ids": [
+        "wall-3"
+      ],
+      "segment_id": "wall-3-base",
+      "m_real": null,
+      "reference_id": null,
+      "absolute_error_m": null,
+      "relative_error_percent": null,
+      "error_status": "no_reference"
+    },
+    {
+      "measurement_id": "wall-4-length",
+      "type": "length",
+      "label": "Longitud de wall-4",
+      "value": 5.0,
+      "unit": "m",
+      "value_m": 5.0,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": {
+        "start": [
+          0,
+          0.0,
+          5.0
+        ],
+        "end": [
+          0,
+          0.0,
+          0
+        ]
+      },
+      "surface_ids": [
+        "wall-4"
+      ],
+      "segment_id": "wall-4-base",
+      "m_real": null,
+      "reference_id": null,
+      "absolute_error_m": null,
+      "relative_error_percent": null,
+      "error_status": "no_reference"
+    },
+    {
+      "measurement_id": "room-height",
+      "type": "height",
+      "label": "Altura (suelo a techo)",
+      "value": 2.5,
+      "unit": "m",
+      "value_m": 2.5,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": null,
+      "surface_ids": [
+        "floor-1",
+        "ceiling-1"
+      ],
+      "m_real": 2.4,
+      "reference_id": "ref-2",
+      "absolute_error_m": 0.10000000000000009,
+      "relative_error_percent": 4.1666666666666705,
+      "error_status": "computed"
+    },
+    {
+      "measurement_id": "diagonal-corner-1-corner-3",
+      "type": "diagonal",
+      "label": "Diagonal corner-1 - corner-3",
+      "value": 6.4031242374328485,
+      "unit": "m",
+      "value_m": 6.4031242374328485,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": {
+        "start": [
+          0,
+          0.0,
+          0
+        ],
+        "end": [
+          4.0,
+          0.0,
+          5.0
+        ]
+      },
+      "surface_ids": [
+        "wall-1",
+        "wall-2",
+        "wall-3",
+        "wall-4"
+      ],
+      "m_real": null,
+      "reference_id": null,
+      "absolute_error_m": null,
+      "relative_error_percent": null,
+      "error_status": "no_reference"
+    },
+    {
+      "measurement_id": "diagonal-corner-2-corner-4",
+      "type": "diagonal",
+      "label": "Diagonal corner-2 - corner-4",
+      "value": 6.4031242374328485,
+      "unit": "m",
+      "value_m": 6.4031242374328485,
+      "source": "photogrammetry",
+      "scale_source": "aruco_scan",
+      "calibration_status": "VALIDATED",
+      "metric_status": "validated",
+      "confidence": "high",
+      "confidence_reasons": [],
+      "warnings": [],
+      "points": {
+        "start": [
+          4.0,
+          0.0,
+          0
+        ],
+        "end": [
+          0,
+          0.0,
+          5.0
+        ]
+      },
+      "surface_ids": [
+        "wall-1",
+        "wall-2",
+        "wall-3",
+        "wall-4"
+      ],
+      "m_real": null,
+      "reference_id": null,
+      "absolute_error_m": null,
+      "relative_error_percent": null,
+      "error_status": "no_reference"
+    }
+  ],
   "model": {
     "format": "glb",
     "storage_key": "scans/scan-fixture/model.glb"

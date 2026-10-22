@@ -55,3 +55,20 @@ test('la CSP bloquea conexiones a orígenes no previstos, scripts inline y marco
   expect(result.inline).toBe('bloqueado');
   expect(result.violations).toEqual(expect.arrayContaining(['connect-src', 'script-src-elem']));
 });
+
+test('la navegación y las mediciones también funcionan bajo la CSP, sin violaciones', async ({ page }) => {
+  await openWithCsp(page);
+  await expect(page.locator('[data-role="status"]')).toHaveAttribute('data-state', 'loaded');
+  await expect(page.locator('[data-role="mode-walk"]')).toBeEnabled();
+  await page.getByRole('button', { name: 'Información del modelo' }).tap();
+  await expect(page.locator('[data-role="measurement-list"] > li')).toHaveCount(7);
+  await page.getByRole('button', { name: 'Información del modelo' }).tap();
+  await expect(page.locator('.labels .label').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Medir' }).tap();
+  await page.touchscreen.tap(120, 420);
+  await page.touchscreen.tap(300, 430);
+  await expect(page.locator('[data-role="measure-result"]')).toContainText('Distancia:');
+  await page.getByRole('button', { name: 'Recorrido' }).tap();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.__violations)).toEqual([]);
+});

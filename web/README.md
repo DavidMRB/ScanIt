@@ -63,6 +63,16 @@ export SCANIT_VIEWER_ORIGINS=http://127.0.0.1:5173
 uvicorn scanit.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
+## Navegación y mediciones (Task 015)
+
+Tres modos sobre el mismo visor: **Inspección** (órbita, zoom, pan; el objetivo no sale del recinto),
+**Recorrido** (primera persona dentro de la habitación: WASD/flechas o joystick táctil, arrastrar para mirar,
+limitado al suelo detectado) y **Medir** (toca dos puntos; se imanta a las esquinas detectadas). Las
+mediciones del `result.json` se dibujan sobre el modelo y se listan con su valor, su estado métrico
+(`Escala por referencia` / `Escala aproximada` / `Sin escala`), su error frente a `M_real` y sus advertencias.
+Sin escala los valores van en `u.a.`, nunca en metros. Detalle en `docs/tasks/015-navigation-3d.md`.
+No registra `M_real` (requeriría `POST` y ampliar el CORS, hoy solo `GET`).
+
 ## Modo embebido (app iOS, Task 014)
 
 La app iOS carga este mismo visor, empaquetado (`scripts/build-viewer.sh`), en un `WKWebView`
@@ -81,7 +91,7 @@ La política de contenido que aplica la app está en `native/csp.txt`. El origen
   local de desarrollo y nunca a Internet (MVP-SCOPE §6), de modo que hoy el visor
   funciona en esa red. Cómo servirlo desde fuera queda por decidir; no se resuelve
   en esta task.
-- Sin mediciones, comparación de error, recorrido virtual ni edición.
+- Sin registro de `M_real` desde el visor ni edición del modelo.
 - Las URLs prefirmadas duran 900 s por defecto (`SCANIT_PRESIGNED_URL_TTL_SECONDS`);
   el visor las renueva al descargar, no mientras el modelo ya está cargado.
 - El visor carga el GLB completo en memoria; no hay carga progresiva.

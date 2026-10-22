@@ -5,6 +5,7 @@ import { ViewerError } from './errors.js';
 import { parseGlb } from './glb.js';
 import { describeResult } from './metadata.js';
 import { fetchModels } from './modelsApi.js';
+import { NavigationPanel } from './navigationUi.js';
 import { ModelViewer } from './viewer.js';
 
 const STATES = ['idle', 'loading', 'loaded', 'error'];
@@ -36,6 +37,8 @@ export class ViewerApp {
     this.session = null;
     this._build(root, config.embedded === true);
     this.viewer = createViewer(this.stage);
+    // Navegación y mediciones (Task 015): solo si el visor las soporta (el ModelViewer real sí).
+    this.navigation = typeof this.viewer.setMode === 'function' ? new NavigationPanel({ root, stage: this.stage, viewer: this.viewer }) : null;
   }
 
   _build(root, embedded) {
@@ -53,8 +56,20 @@ export class ViewerApp {
         <section class="stage-wrap">
           <div data-role="stage" class="stage" aria-label="Vista 3D del modelo"></div>
           <div class="toolbar">
+            <div class="modes" role="group" aria-label="Modo de navegación">
+              <button type="button" data-role="mode-inspect" aria-pressed="true">Inspección</button>
+              <button type="button" data-role="mode-walk" aria-pressed="false">Recorrido</button>
+              <button type="button" data-role="mode-measure" aria-pressed="false">Medir</button>
+            </div>
             <button type="button" data-role="frame">Reencuadrar</button>
             <button type="button" data-role="reload">Recargar</button>
+          </div>
+          <div class="mode-message" data-role="mode-message" role="status"></div>
+          <div class="joystick" data-role="joystick" hidden aria-label="Joystick para moverte por la habitación"><div class="knob"></div></div>
+          <div class="measure-bar" data-role="measure-bar" hidden>
+            <span data-role="measure-hint">Toca dos puntos del modelo para medir la distancia entre ellos.</span>
+            <span data-role="measure-result"></span>
+            <button type="button" data-role="measure-clear">Borrar</button>
           </div>
         </section>
         <aside class="info" aria-label="Información del modelo" data-role="sheet">
@@ -62,6 +77,11 @@ export class ViewerApp {
           <div class="sheet-body">
             <dl data-role="info"></dl>
             <ul data-role="notes"></ul>
+            <section class="measurements" data-role="measurements" hidden>
+              <h2>Mediciones</h2>
+              <label class="check"><input type="checkbox" data-role="measurements-visible" checked> Mostrar en el modelo</label>
+              <ul data-role="measurement-list"></ul>
+            </section>
           </div>
         </aside>
       </main>`;
@@ -127,6 +147,7 @@ export class ViewerApp {
     const abort = new AbortController();
     this._abort = abort;
     this._resetInfo();
+    this.navigation?.reset();
     try {
       validateScanId(scanId);
       if (!this.config.apiBaseUrl) {
@@ -155,6 +176,7 @@ export class ViewerApp {
       const { scene } = await parseGlb(bytes);
       if (abort.signal.aborted) return;
       this.viewer.setModel(scene);
+      this.navigation?.setModel();
 
       this._row('Escaneo', scanId);
       this._row('Modelo', `${artifact.name} (${formatBytes(bytes.length)})`);
@@ -171,8 +193,10 @@ export class ViewerApp {
   async _loadMetadata(options) {
     try {
       const { bytes } = await downloadArtifact(this.session, 'result.json', options);
-      const { metricStatus, rows, notes } = describeResult(JSON.parse(new TextDecoder().decode(bytes)));
+      const result = JSON.parse(new TextDecoder().decode(bytes));
+      const { metricStatus, rows, notes } = describeResult(result);
       this.infoEl.dataset.metric = metricStatus;
+      this.navigation?.setResult(result);
       for (const [label, value] of rows) this._row(label, value);
       for (const note of notes) {
         const li = document.createElement('li');
@@ -189,6 +213,7 @@ export class ViewerApp {
 
   dispose() {
     this._abort?.abort();
+    this.navigation?.dispose();
     this.viewer.dispose();
   }
 }

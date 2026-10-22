@@ -1,10 +1,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewerError } from './errors.js';
+import { WalkController, WalkLimits, clampTarget, eyeHeightFor } from './navigation.js';
 
 const BACKGROUND = 0x14181f;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
+const WALK_FOV = 70;
+const INSPECT_FOV = 50;
+const INSPECT_MARGIN = 0.25;   // la órbita puede alejarse un 25 % de la extensión fuera del recinto
 
 /** Renderer real; las pruebas inyectan uno falso (no hay WebGL en jsdom). */
 function createWebGLRenderer() {
@@ -48,6 +52,13 @@ export class ModelViewer {
 
     /** @type {THREE.Object3D | null} */
     this.model = null;
+    /** Modo de navegación: `inspect` (órbita), `walk` (recorrido) o `measure` (órbita + medir). */
+    this.mode = 'inspect';
+    this.walk = new WalkController(this.camera, this.renderer.domElement);
+    this.navigation = null;
+    this._saved = null;
+    this._frameCallbacks = new Set();
+    this._lastTime = null;
     this.stats = { primitive: 'none', vertices: 0, triangles: 0, points: 0 };
 
     this.resize();
@@ -71,10 +82,97 @@ export class ModelViewer {
     });
   }
 
-  /** Un fotograma: actualiza los controles (amortiguación) y dibuja. */
-  renderFrame() {
-    this.controls.update();
+  /** Registra una función que se ejecuta en cada fotograma, tras mover la cámara (etiquetas, etc.). */
+  onFrame(callback) {
+    this._frameCallbacks.add(callback);
+    return () => this._frameCallbacks.delete(callback);
+  }
+
+  /** Un fotograma: mueve la cámara según el modo, aplica los límites y dibuja. */
+  renderFrame(now = globalThis.performance?.now?.() ?? 0) {
+    const dt = this._lastTime === null ? 0 : Math.min((now - this._lastTime) / 1000, 0.1);
+    this._lastTime = now;
+    if (this.mode === 'walk') {
+      this.walk.update(dt);
+    } else {
+      this.controls.update();
+      this._enforceInspectLimits();
+    }
+    for (const callback of this._frameCallbacks) callback();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Radio del modelo (para dimensionar puntos y velocidades). */
+  radius() {
+    if (!this.model) return 1;
+    return new THREE.Box3().setFromObject(this.model).getBoundingSphere(new THREE.Sphere()).radius;
+  }
+
+  /**
+   * Límites de navegación. `bounds` y `floorPolygon` vienen de `spatial_result`; `unit`
+   * decide la altura de los ojos (1,6 m con escala métrica; proporcional sin ella).
+   * @param {{ bounds: { min: number[], max: number[] }, floorPolygon?: number[][] | null, unit: string }} navigation
+   */
+  setNavigation({ bounds, floorPolygon = null, unit }) {
+    const min = new THREE.Vector3(...bounds.min);
+    const max = new THREE.Vector3(...bounds.max);
+    const extent = min.distanceTo(max);
+    this.navigation = {
+      limits: new WalkLimits(bounds, floorPolygon),
+      unit,
+      roomHeight: Math.max(bounds.max[1] - bounds.min[1], 1e-6),
+      extent,
+      inspectBox: new THREE.Box3(min.clone().subScalar(extent * INSPECT_MARGIN), max.clone().addScalar(extent * INSPECT_MARGIN)),
+    };
+  }
+
+  _enforceInspectLimits() {
+    if (!this.navigation) return;
+    const delta = clampTarget(this.controls.target, this.navigation.inspectBox);
+    if (delta.lengthSq() > 0) {
+      this.controls.target.add(delta);
+      this.camera.position.add(delta);
+    }
+  }
+
+  /**
+   * Cambia de modo. `walk` coloca la cámara dentro de la habitación, a la altura de los ojos y
+   * dentro de los límites; al salir se restaura la vista de inspección anterior.
+   * @param {'inspect'|'walk'|'measure'} mode
+   */
+  setMode(mode) {
+    if (!['inspect', 'walk', 'measure'].includes(mode)) throw new ViewerError('INVALID_MODE', `Modo desconocido: ${mode}`);
+    if (mode === this.mode) return;
+    if (this.mode === 'walk') this._leaveWalk();
+    if (mode === 'walk') this._enterWalk();
+    this.mode = mode;
+  }
+
+  _enterWalk() {
+    if (!this.model || !this.navigation) throw new ViewerError('NO_MODEL', 'No hay un modelo cargado para recorrer.');
+    this._saved = { position: this.camera.position.clone(), target: this.controls.target.clone(), near: this.camera.near, far: this.camera.far };
+    this.controls.enabled = false;
+    const { limits, unit, roomHeight, extent } = this.navigation;
+    this.camera.fov = WALK_FOV;
+    this.camera.near = Math.max(extent * 0.002, 1e-6);
+    this.camera.far = extent * 10;
+    this.camera.updateProjectionMatrix();
+    this.walk.enter(limits, { eyeHeight: eyeHeightFor({ unit, roomHeight }) + limits.bounds.min[1], roomExtent: extent });
+  }
+
+  _leaveWalk() {
+    this.walk.leave();
+    this.controls.enabled = true;
+    this.camera.fov = INSPECT_FOV;
+    if (this._saved) {
+      this.camera.position.copy(this._saved.position);
+      this.camera.near = this._saved.near;
+      this.camera.far = this._saved.far;
+      this.controls.target.copy(this._saved.target);
+    }
+    this.camera.rotation.set(0, 0, 0);
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
   }
 
   resize() {
@@ -99,20 +197,38 @@ export class ModelViewer {
     this.model = object;
     this.scene.add(object);
     this.stats = collectStats(object);
+    // Límites por defecto: la caja del modelo. El resultado (`spatial_result`) los afina con `setNavigation`.
+    this.setNavigation({ bounds: { min: box.min.toArray(), max: box.max.toArray() }, unit: 'arbitrary_unit' });
     this.frame();
   }
 
   clearModel() {
     if (!this.model) return;
+    if (this.mode === 'walk') this.setMode('inspect');
     this.scene.remove(this.model);
     disposeObject(this.model);
     this.model = null;
     this.stats = { primitive: 'none', vertices: 0, triangles: 0, points: 0 };
   }
 
+  /** Centra la órbita en un punto sin cambiar la distancia (p. ej. al elegir una medición). */
+  focusOn(point) {
+    const delta = point.clone().sub(this.controls.target);
+    this.controls.target.add(delta);
+    this.camera.position.add(delta);
+    this.controls.update();
+  }
+
   /** Encuadra el modelo completo (también sirve como "reencuadrar"). */
   frame() {
     if (!this.model) return;
+    if (this.mode === 'walk') {
+      // En el recorrido, "reencuadrar" vuelve al punto de partida.
+      const { limits, unit, roomHeight, extent } = this.navigation;
+      this.walk.leave();
+      this.walk.enter(limits, { eyeHeight: eyeHeightFor({ unit, roomHeight }) + limits.bounds.min[1], roomExtent: extent });
+      return;
+    }
     const box = new THREE.Box3().setFromObject(this.model);
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     const radius = Math.max(sphere.radius, 1e-6);
@@ -141,6 +257,8 @@ export class ModelViewer {
   }
 
   dispose() {
+    this.walk.leave();
+    this._frameCallbacks.clear();
     this._observer?.disconnect();
     this.renderer.setAnimationLoop(null);
     this.clearModel();

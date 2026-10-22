@@ -92,3 +92,13 @@ cada artefacto con su `url` (sin cookies), comprueba `size_bytes` y `sha256`, y 
 descarga falla por caducidad (401/403) vuelve a llamar a `GET /models` para obtener URLs
 nuevas y reintenta una vez. El bucket debe tener también CORS (`GET`/`HEAD`) para el
 origen del visor.
+
+### Navegación y mediciones en el visor (Task 015)
+
+El visor usa del `result.json` ya descargado con la URL prefirmada: `spatial_result.bounds`,
+`spatial_result.surfaces` (el suelo, `kind = "floor"`, limita el recorrido),
+`spatial_result.measurement_points` (esquinas a las que se imanta la medición) y `measurements`
+(`value`, `unit`, `metric_status`, `points`, `m_real`, `absolute_error_m`, `relative_error_percent`,
+`error_status`, `warnings`). No añade campos ni llamadas al contrato: `GET /models` sigue siendo el único
+punto de entrada y `result.json` el único origen de los datos. El visor no recalcula el error de las
+mediciones del backend.

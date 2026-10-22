@@ -62,7 +62,7 @@ button:hover { border-color: var(--accent); }
 .stage { position: absolute; inset: 0; }
 .stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
-.toolbar { position: absolute; right: 12px; top: 12px; display: flex; gap: 8px; }
+.toolbar { position: absolute; right: 12px; top: 12px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; z-index: 3; }
 
 .info {
   padding: 14px 16px;
@@ -114,3 +114,67 @@ input { -webkit-user-select: text; user-select: text; }
 .embedded .sheet-toggle { display: block; border: 0; border-radius: 0; padding: 12px 16px; }
 .embedded .sheet-body { display: none; padding: 4px 16px 12px; }
 .embedded .info[data-open='true'] .sheet-body { display: block; }
+
+/* --- Navegación y mediciones (Task 015) --- */
+.modes { display: flex; gap: 0; }
+.modes button { border-radius: 0; }
+.modes button:first-child { border-radius: 6px 0 0 6px; }
+.modes button:last-child { border-radius: 0 6px 6px 0; }
+.modes button[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: #07111f; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+.mode-message { position: absolute; left: 12px; top: 12px; max-width: 45%; color: var(--warn); font-size: 13px; z-index: 3; }
+.mode-message:empty { display: none; }
+
+.labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
+.label {
+  position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 12px; padding: 2px 7px;
+  background: rgba(20, 24, 31, 0.88); border: 1px solid var(--line); border-radius: 4px; will-change: transform;
+}
+.label-validated { border-color: var(--ok); }
+.label-approximate { border-color: var(--warn); }
+.label-unscaled { border-color: var(--err); }
+.label-user { border-color: var(--accent); color: #cfe5ff; }
+.label.selected { background: #0b3a66; font-weight: 600; }
+
+.joystick {
+  position: absolute; left: 24px; bottom: calc(72px + env(safe-area-inset-bottom)); width: 120px; height: 120px; z-index: 3;
+  border-radius: 50%; background: rgba(28, 34, 43, 0.55); border: 1px solid var(--line); touch-action: none;
+}
+.joystick[hidden] { display: none; }
+.joystick .knob {
+  position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%;
+  background: rgba(90, 169, 255, 0.85); pointer-events: none;
+}
+
+.measure-bar {
+  position: absolute; left: 12px; right: 12px; bottom: calc(60px + env(safe-area-inset-bottom)); z-index: 3;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
+  background: rgba(28, 34, 43, 0.92); border: 1px solid var(--line); border-radius: 8px; font-size: 13px;
+}
+.measure-bar[hidden] { display: none; }
+.measure-bar [data-role='measure-result'] { font-weight: 600; color: #cfe5ff; }
+
+.measurements { margin-top: 16px; }
+.measurements h2 { font-size: 14px; margin: 0 0 6px; }
+.measurements .check { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; }
+.measurements .check input { width: auto; padding: 0; }
+.measurements ul { list-style: none; margin: 8px 0 0; padding: 0; color: inherit; display: grid; gap: 8px; }
+.measurements li { border: 1px solid var(--line); border-left-width: 4px; border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+.measurements li[data-status='validated'] { border-left-color: var(--ok); }
+.measurements li[data-status='approximate'] { border-left-color: var(--warn); }
+.measurements li[data-status='unscaled'] { border-left-color: var(--err); }
+.measurements li.selected { background: #102a44; }
+.measurement-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.measurement-value { font-weight: 600; font-variant-numeric: tabular-nums; }
+.measurement-error { color: var(--muted); font-size: 12px; }
+.measurement-warning { color: var(--warn); font-size: 12px; }
+.badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.badge-validated { color: var(--ok); border-color: var(--ok); }
+.badge-approximate { color: var(--warn); border-color: var(--warn); }
+.badge-unscaled { color: var(--err); border-color: var(--err); }
+button.link { background: none; border: 0; padding: 2px 0; color: var(--accent); font-size: 12px; text-decoration: underline; }
+
+.embedded .mode-message { top: calc(env(safe-area-inset-top) + 100px); max-width: 70%; }
+.embedded .toolbar { top: calc(env(safe-area-inset-top) + 50px); right: 8px; left: 8px; justify-content: flex-start; }
+.embedded .modes button, .embedded .toolbar > button { padding: 8px 12px; }
