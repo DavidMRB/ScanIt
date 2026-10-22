@@ -7,16 +7,28 @@ struct ContentView: View {
     #endif
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("ScanIt")
-                .font(.largeTitle)
-            Text(session.phase.rawValue)
-                .foregroundStyle(.secondary)
-            #if os(iOS)
-            captureGuidedPanel
-            #endif
+        switch session.phase {
+        case .start:
+            VStack(spacing: 16) {
+                Text("ScanIt").font(.largeTitle)
+                Button("Nuevo escaneo") { session.advance() }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding()
+        case .metricReference:
+            MetricReferenceView(reference: session.metricReference) { session.advance() }
+        case .guidedCapture:
+            VStack(spacing: 16) {
+                ReferenceCaptureNotice(decision: session.metricReference.decision)
+                #if os(iOS)
+                captureGuidedPanel
+                #endif
+            }
+            .padding()
+        default:
+            // Revisión, subida, procesamiento y resultado: tasks 006d en adelante.
+            Text(session.phase.rawValue).padding()
         }
-        .padding()
     }
 
     #if os(iOS)
