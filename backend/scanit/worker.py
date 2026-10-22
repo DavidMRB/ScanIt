@@ -7,6 +7,7 @@ entonces el pipeline por defecto falla de forma explícita; no simula resultados
 
 from __future__ import annotations
 
+import json
 import logging
 import signal
 import time
@@ -14,10 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .aruco import ArucoError
 from .colmap import ColmapParams, reconstruct
 from .config import Settings
 from .pipeline_error import PipelineError
-from .statuses import ProcessingStatus
+from .scale import estimate_scale, unscaled_result
+from .statuses import CalibrationStatus, ProcessingStatus, ReferenceDecision, ScaleSource
 from .store import JobStore
 
 logger = logging.getLogger("scanit.worker")
@@ -52,10 +55,43 @@ def unimplemented_pipeline(ctx: JobContext) -> None:
                         "El pipeline de reconstrucción aún no está implementado (Tasks 008-011).")
 
 
+def scale_stage(ctx: JobContext, colmap_workspace: Path) -> dict[str, Any]:
+    """Escala del escaneo (Task 006c). Con `use_reference` estima la escala con
+    los marcadores de este escaneo; con `defer_reference` el resultado es
+    `unscaled`. Una referencia insuficiente o inválida no hace fallar el job:
+    el modelo se puede generar, pero sin escala validada. Guarda `scale.json`
+    junto al workspace de COLMAP y actualiza el estado del escaneo."""
+    scan_id = ctx.job["scan_id"]
+    ctx.set_status(ProcessingStatus.SCALING, "scale")
+    scan = ctx.store.get_scan(scan_id)
+    reference = scan["metric_reference"] if scan else None
+    if not reference or reference["decision"] != ReferenceDecision.USE_REFERENCE.value:
+        result = unscaled_result(scan_id, CalibrationStatus(scan["calibration_status"]), [{
+            "code": "REFERENCE_DEFERRED", "marker_id": None,
+            "message": "El usuario eligió 'Hacerlo después'; el modelo queda sin escala."}])
+    else:
+        poses_file = colmap_workspace / "poses.json"
+        if not poses_file.is_file():
+            raise PipelineError("POSES_NOT_FOUND", f"No existe {poses_file}; falta la reconstrucción SfM.")
+        try:
+            result = estimate_scale(scan_id, reference, json.loads(poses_file.read_text(encoding="utf-8")),
+                                    ctx.store.frame_metadata(scan_id), ctx.scan_dir / "frames", ctx.settings)
+        except ArucoError as exc:
+            raise PipelineError(exc.error_code, exc.message) from exc
+    (colmap_workspace.parent / "scale.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    ctx.store.save_scale_result(scan_id, ctx.job["job_id"], result, ScaleSource(result["scale_source"]),
+                                CalibrationStatus(result["calibration_status"]))
+    ctx.log(f"Escala: {result['scale_source']} / {result['calibration_status']} / {result['metric_status']}; "
+            f"factor={result['scale_factor']}")
+    for reason in result["reasons"]:
+        ctx.log(f"Escala: {reason['code']}: {reason['message']}")
+    return result
+
+
 def colmap_pipeline(ctx: JobContext) -> None:
-    """Reconstrucción COLMAP (Task 008). Las etapas posteriores (escala 006c,
-    Open3D 009, mediciones 010, GLB 011) aún no existen, así que el job termina
-    en `FAILED` explícito tras reconstruir; los artefactos quedan en disco."""
+    """Reconstrucción COLMAP (Task 008) y escala (Task 006c). Las etapas
+    posteriores (Open3D 009, mediciones 010, GLB 011) aún no existen, así que el
+    job termina en `FAILED` explícito; los artefactos quedan en disco."""
     params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
@@ -63,9 +99,10 @@ def colmap_pipeline(ctx: JobContext) -> None:
     reconstruct(workspace, ctx.scan_dir / "frames", frames, params, ctx.log,
                 on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage))
     ctx.log(f"Reconstrucción COLMAP completada en {workspace}")
+    scale_stage(ctx, workspace)
     raise PipelineError(
         "PIPELINE_NOT_IMPLEMENTED",
-        "Reconstrucción COLMAP completada; las etapas posteriores (escala 006c, Open3D 009, "
+        "Reconstrucción y escala completadas; las etapas posteriores (Open3D 009, "
         "mediciones 010, GLB 011) aún no están implementadas.")
 
 

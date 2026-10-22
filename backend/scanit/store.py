@@ -83,6 +83,12 @@ CREATE TABLE IF NOT EXISTS aruco_observations (
     marker_world_center TEXT NOT NULL,
     PRIMARY KEY (scan_id, frame_id, marker_id)
 );
+CREATE TABLE IF NOT EXISTS scale_results (
+    scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
+    job_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reference_checks (
     scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
     body TEXT NOT NULL,
@@ -192,6 +198,21 @@ class JobStore:
     def get_reference_check(self, scan_id: str) -> dict[str, Any] | None:
         with self._read() as db:
             row = db.execute("SELECT body FROM reference_checks WHERE scan_id=?", (scan_id,)).fetchone()
+        return json.loads(row["body"]) if row else None
+
+    def save_scale_result(self, scan_id: str, job_id: str, result: dict[str, Any],
+                          scale_source: ScaleSource, calibration_status: CalibrationStatus) -> None:
+        """Guarda la escala del escaneo (una por `scan_id`; se reemplaza al
+        reprocesar) y actualiza `scale_source` y `calibration_status`."""
+        with self._tx() as db:
+            db.execute("INSERT OR REPLACE INTO scale_results VALUES (?,?,?,?)",
+                       (scan_id, job_id, json.dumps(result), utcnow()))
+            db.execute("UPDATE scans SET scale_source=?, calibration_status=? WHERE scan_id=?",
+                       (scale_source.value, calibration_status.value, scan_id))
+
+    def get_scale_result(self, scan_id: str) -> dict[str, Any] | None:
+        with self._read() as db:
+            row = db.execute("SELECT body FROM scale_results WHERE scan_id=?", (scan_id,)).fetchone()
         return json.loads(row["body"]) if row else None
 
     def list_aruco_observations(self, scan_id: str) -> list[dict[str, Any]]:

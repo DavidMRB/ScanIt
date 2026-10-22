@@ -38,6 +38,16 @@ class Settings:
     max_marker_position_rms_m: float = 0.10
     max_separation_relative_difference: float = 0.15
 
+    # Escala por referencia (Task 006c). Criterios provisionales de consistencia, sin
+    # calibrar con datos reales (se ajustan en el punto de control de la sección 11).
+    # La escala por separación y la escala por lado impreso del marcador deben coincidir
+    # dentro de `scale_max_relative_difference` para llegar a VALIDATED; por encima de
+    # `scale_invalid_relative_difference` la referencia se declara INVALID.
+    scale_max_reprojection_px: float = 3.0
+    scale_min_triangulation_angle_deg: float = 5.0
+    scale_max_relative_difference: float = 0.10
+    scale_invalid_relative_difference: float = 0.50
+
     # COLMAP (Task 008). Perfil inicial conservador para 4 GB de VRAM. La build
     # instalada es "without CUDA": MVS exige una build con CUDA (ver MVS_CUDA_UNAVAILABLE).
     colmap_binary: str = "colmap"
