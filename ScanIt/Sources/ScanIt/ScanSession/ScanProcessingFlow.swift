@@ -45,6 +45,8 @@ final class ScanProcessingFlow {
     private(set) var scan: ScanResponse?
     private(set) var measurements: MeasurementsResponse?
     private(set) var models: ModelsResponse?
+    /// Medición cuyo `M_real` se está enviando (Task 016).
+    private(set) var registeringMeasurementID: String?
 
     let configuration: UploadConfiguration
     @ObservationIgnored private let makeClient: ClientProvider
@@ -86,6 +88,23 @@ final class ScanProcessingFlow {
         guard case .referenceReview = step else { return }
         checkAccepted = true
         launch()
+    }
+
+    /// Registra el `M_real` (metros) de una medición del escaneo terminado y vuelve a pedir las
+    /// mediciones, que ya traen el error calculado por el backend. Requiere el backend en la red
+    /// local (no hay escritura desde el visor). Devuelve un mensaje de error o `nil` si salió bien.
+    func registerMReal(measurementID: String, meters: Double) async -> String? {
+        guard let scanID, step == .finished else { return "El escaneo todavía no ha terminado de procesarse." }
+        registeringMeasurementID = measurementID
+        defer { registeringMeasurementID = nil }
+        do {
+            let client = try makeClient()
+            _ = try await client.addMeasurementReference(scanID: scanID, measurementID: measurementID, mReal: meters)
+            measurements = try await client.getMeasurements(scanID: scanID)
+            return nil
+        } catch {
+            return Self.failure(for: error).message
+        }
     }
 
     /// Descarta el estado local. Un escaneo ya creado en el backend queda

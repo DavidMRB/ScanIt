@@ -48,8 +48,44 @@ def camera_to_world_rotation(yaw, pitch):
     return ry @ rx
 
 
-def render(position, yaw, pitch):
-    """Devuelve (imagen BGR uint8, matriz 4x4 cámara-a-mundo ARKit)."""
+# Referencia ArUco de la Task 016: dos marcadores DICT_4X4_50 (IDs 0 y 1) pegados en la pared z = -2,5,
+# a 1,5 m de altura, de 0,20 m de lado y con sus centros separados 1,00 m. Se dibujan a la resolución
+# de la proyección (no en la textura de la pared, demasiado tosca para un marcador).
+MARKER_SIDE = 0.20
+MARKER_SEPARATION = 1.0
+MARKERS = ((0, -MARKER_SEPARATION / 2, 1.5), (1, MARKER_SEPARATION / 2, 1.5))   # (id, x, y)
+_MARKER_WALL = 4                                                                  # índice del plano (eje z, lado mínimo)
+_MARKER_IMAGES: dict[int, np.ndarray] = {}
+
+
+def _marker_image(marker_id):
+    """Marcador con margen blanco (el "quiet zone" que exige la detección), 168 x 168 px."""
+    if marker_id not in _MARKER_IMAGES:
+        dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        marker = cv2.aruco.generateImageMarker(dictionary, marker_id, 120)
+        padded = cv2.copyMakeBorder(marker, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=255)
+        _MARKER_IMAGES[marker_id] = cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR)
+    return _MARKER_IMAGES[marker_id]
+
+
+def _overlay_markers(image, hit, best_id):
+    """Pinta los marcadores sobre la pared de la referencia, muestreados por rayo."""
+    half = MARKER_SIDE * 0.5 * (168 / 120)           # medio lado del marcador con su margen
+    wall = best_id == _MARKER_WALL
+    for marker_id, cx, cy in MARKERS:
+        mask = wall & (np.abs(hit[..., 0] - cx) <= half) & (np.abs(hit[..., 1] - cy) <= half)
+        if not mask.any():
+            continue
+        map_x = ((hit[..., 0] - (cx - half)) / (2 * half) * 167).astype(np.float32)
+        map_y = (((cy + half) - hit[..., 1]) / (2 * half) * 167).astype(np.float32)   # arriba = fila 0
+        sampled = cv2.remap(_marker_image(marker_id), map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        image[mask] = sampled[mask]
+    return image
+
+
+def render(position, yaw, pitch, markers=False):
+    """Devuelve (imagen BGR uint8, matriz 4x4 cámara-a-mundo ARKit). Con `markers=True` la pared
+    z = -2,5 lleva la referencia ArUco."""
     rotation = camera_to_world_rotation(yaw, pitch)
     u, v = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
     d_cv = np.stack([(u - K[0, 2]) / F, (v - K[1, 2]) / F, np.ones_like(u)], axis=-1)
@@ -84,6 +120,8 @@ def render(position, yaw, pitch):
         sampled = cv2.remap(_TEX[(axis, side)], map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
         image[mask] = sampled[mask]
 
+    if markers:
+        image = _overlay_markers(image, hit, best_id)
     transform = np.eye(4)
     transform[:3, :3] = rotation
     transform[:3, 3] = o
@@ -100,4 +138,21 @@ def room_walk(count=24, radius=0.6):
         yaw = angle + np.pi  # mira hacia fuera: -z local apunta a (-sin, -cos) → yaw=angle+pi
         pitch = np.radians(8) * (1 if i % 2 == 0 else -1)
         views.append((position, yaw, pitch))
+    return views
+
+
+def integration_walk(yaw_views=36, radius=0.6, vertical_views=8, reference_views=8, vertical_pitch_degrees=35):
+    """Recorrido para la prueba de extremo a extremo (Task 016): vistas hacia las paredes desde una
+    circunferencia, varias vistas laterales hacia la pared de la referencia ArUco (desde posiciones
+    separadas, para que ambos marcadores aparezcan en frames distintos y con paralaje suficiente para
+    triangularlos) y vistas inclinadas hacia el techo y el suelo, como pide la guía de captura (spec 02).
+    Con esta configuración COLMAP registra los 56 frames en un único modelo."""
+    views = room_walk(yaw_views, radius)
+    for x in np.linspace(-0.9, 0.9, reference_views):
+        views.append(((float(x), 1.3, 0.0), 0.0, np.radians(3) * (1 if x > 0 else -1)))
+    for sign in (1, -1):
+        for i in range(vertical_views):
+            angle = 2 * np.pi * (i + 0.5) / vertical_views
+            position = (radius * np.sin(angle), 1.3, radius * np.cos(angle))
+            views.append((position, angle + np.pi, np.radians(sign * vertical_pitch_degrees)))
     return views

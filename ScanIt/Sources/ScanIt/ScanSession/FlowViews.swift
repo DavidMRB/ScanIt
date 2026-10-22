@@ -124,7 +124,11 @@ struct ResultView: View {
                     if response.measurements.isEmpty {
                         Text("El backend no devolvió mediciones.").foregroundStyle(.secondary)
                     }
-                    ForEach(response.measurements, id: \.measurementId) { MeasurementRow(measurement: $0) }
+                    ForEach(response.measurements, id: \.measurementId) { measurement in
+                        MeasurementRow(measurement: measurement) { id, meters in
+                            await flow.registerMReal(measurementID: id, meters: meters)
+                        }
+                    }
                 } else {
                     Text("Sin resultado disponible.").foregroundStyle(.secondary)
                 }
@@ -219,6 +223,13 @@ struct MetricStatusBadge: View {
 
 struct MeasurementRow: View {
     let measurement: Measurement
+    /// Registra `M_real` (metros) y devuelve un mensaje de error o `nil`. Si es `nil`, no se ofrece registrarla.
+    var onRegister: ((String, Double) async -> String?)?
+
+    @State private var editing = false
+    @State private var text = ""
+    @State private var saving = false
+    @State private var message: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -239,7 +250,43 @@ struct MeasurementRow: View {
             ForEach(measurement.warnings, id: \.code) {
                 Text("• \($0.message)").font(.caption2).foregroundStyle(.orange)
             }
+            if onRegister != nil { registrationEditor }
         }
+    }
+
+    /// `M_real` es la referencia de validación (medida con cinta o láser), distinta del valor que
+    /// produce ScanIt. Se registra en metros; el error lo calcula el backend.
+    @ViewBuilder
+    private var registrationEditor: some View {
+        if editing {
+            HStack {
+                TextField("Medida real (m)", text: $text)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                Button("Guardar") { Task { await save() } }
+                    .disabled(saving)
+                Button("Cancelar") { editing = false; message = nil }
+                    .disabled(saving)
+            }
+        } else {
+            Button(measurement.mReal == nil ? "Registrar M_real" : "Cambiar M_real") {
+                text = measurement.mReal.map { String(format: "%.3f", $0) } ?? ""
+                editing = true
+            }
+            .font(.caption)
+        }
+        if let message { Text(message).font(.caption2).foregroundStyle(.red) }
+    }
+
+    private func save() async {
+        guard let meters = MRealInput.parseMeters(text) else {
+            message = "Introduce la medida en metros (un número mayor que 0, p. ej. 3,20)."
+            return
+        }
+        saving = true
+        message = await onRegister?(measurement.measurementId, meters)
+        saving = false
+        if message == nil { editing = false }
     }
 
     private var valueText: String {

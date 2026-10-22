@@ -102,3 +102,9 @@ al ejecutar los E2E. El backend para el visor y su configuración están en `web
 ejecutarlo antes de `xtool dev build`. Para que el visor de la app pueda consultar el backend y R2,
 añade `scanit-viewer://app` a `SCANIT_VIEWER_ORIGINS` (y aplica `python -m scanit.publication cors`).
 Sin verificar en iPhone.
+
+## Backend para el iPhone y escaneo real (Task 016)
+
+`SCANIT_HOST=0.0.0.0 scripts/run-backend.sh` arranca la API y el worker (procesos separados). Por defecto
+escucha solo en `127.0.0.1`; abrirlo a la red local es una decisión explícita y nunca a Internet (no hay
+autenticación). El runbook completo del escaneo real está en `docs/tasks/016-integration.md`.

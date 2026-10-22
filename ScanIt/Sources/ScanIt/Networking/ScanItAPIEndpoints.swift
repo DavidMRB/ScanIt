@@ -73,6 +73,19 @@ private struct MetricReferenceBody: Encodable {
     }
 }
 
+/// Cuerpo de `POST /scans/{id}/measurement-references` (claves explícitas).
+private struct MeasurementReferenceBody: Encodable {
+    let measurementID: String
+    let mReal: Double
+    let note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case measurementID = "measurement_id"
+        case mReal = "m_real"
+        case note
+    }
+}
+
 extension ScanItAPIClient {
     private func url(_ path: String) -> URL {
         baseURL.appendingPathComponent(path)
@@ -151,6 +164,16 @@ extension ScanItAPIClient {
     /// `GET /scans/{id}/jobs/{job_id}`.
     func getJob(scanID: String, jobID: String, session: URLSession = .shared) async throws -> JobResponse {
         try await perform(jsonRequest("scans/\(scanID)/jobs/\(jobID)", method: "GET"), as: JobResponse.self, session: session)
+    }
+
+    /// `POST /scans/{id}/measurement-references` (`201`): registra la medida real (`M_real`, en
+    /// metros) de una medición. Es una referencia de validación, distinta de la medición que
+    /// produce el pipeline. El backend regenera `result.json` y, si está publicado, lo vuelve a subir.
+    func addMeasurementReference(scanID: String, measurementID: String, mReal: Double, note: String? = nil,
+                                 session: URLSession = .shared) async throws -> MeasurementReferenceResponse {
+        let body = try JSONEncoder().encode(MeasurementReferenceBody(measurementID: measurementID, mReal: mReal, note: note))
+        return try await perform(jsonRequest("scans/\(scanID)/measurement-references", method: "POST", body: body),
+                                 as: MeasurementReferenceResponse.self, session: session)
     }
 
     /// `GET /scans/{id}/measurements`.

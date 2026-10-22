@@ -82,6 +82,31 @@ struct Measurement: Decodable, Sendable, Equatable {
     let errorStatus: String
 }
 
+/// Respuesta de `POST /scans/{id}/measurement-references`.
+struct MeasurementReferenceResponse: Decodable, Sendable, Equatable {
+    let referenceId: String
+    let measurementId: String
+    /// Medida real en metros.
+    let mReal: Double
+    let note: String?
+    let createdAt: String
+}
+
+/// Entrada de `M_real` escrita por el usuario (Task 016): metros, con coma o punto decimal.
+enum MRealInput {
+    /// Máximo razonable para una dimensión de habitación; un valor mayor suele ser un error de unidades (cm).
+    static let maxMeters = 1000.0
+
+    /// `nil` si el texto no es un número finito mayor que 0 y no superior a `maxMeters`.
+    static func parseMeters(_ text: String) -> Double? {
+        let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard !normalized.isEmpty, let value = Double(normalized), value.isFinite, value > 0, value <= maxMeters else {
+            return nil
+        }
+        return value
+    }
+}
+
 struct MeasurementsResponse: Decodable, Sendable, Equatable {
     let scanId: String
     let scaleSource: ScaleSource

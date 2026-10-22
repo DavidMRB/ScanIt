@@ -194,3 +194,28 @@ def test_processing_while_job_active_reports_a_job_the_app_can_reuse(client):
     job = client.post(f"/scans/{scan_id}/process").json()
     assert client.get(f"/scans/{scan_id}").json()["latest_job"]["job_id"] == job["job_id"]
     assert client.post(f"/scans/{scan_id}/process").json()["error_code"] == "JOB_ALREADY_EXISTS"
+
+
+def test_m_real_registration_as_the_app_sends_and_decodes_it(client, settings):
+    """Task 016: `addMeasurementReference` (Swift) → `POST /measurement-references`."""
+    store = JobStore(settings.db_path)
+    scan_id = make_scan(client, WIDE)
+    store.save_scale_result(scan_id, "job-x", {}, S.ARUCO_SCAN, C.VALIDATED)
+    store.replace_measurements(scan_id, build_measurements(room(), S.ARUCO_SCAN, C.VALIDATED))
+
+    body = {"measurement_id": "wall-1-length", "m_real": 3.95}          # `note` nil: Swift no lo codifica
+    r = client.post(f"/scans/{scan_id}/measurement-references", json=body)
+    assert r.status_code == 201
+    has(r.json(), ["reference_id", "measurement_id", "m_real", "note", "created_at"])   # MeasurementReferenceResponse
+    assert r.json()["m_real"] == 3.95 and r.json()["note"] is None
+
+    # Tras registrarla, la app vuelve a pedir las mediciones y ya traen el error calculado.
+    wall = next(m for m in client.get(f"/scans/{scan_id}/measurements").json()["measurements"]
+                if m["measurement_id"] == "wall-1-length")
+    assert wall["error_status"] == "computed" and wall["absolute_error_m"] == pytest.approx(0.05)
+
+    # Lo que `MRealInput.parseMeters` rechaza, el backend también (0, negativos, no numéricos).
+    for invalid in (0, -1, "tres"):
+        bad = client.post(f"/scans/{scan_id}/measurement-references", json={"measurement_id": "wall-1-length", "m_real": invalid})
+        assert bad.status_code == 400 and bad.json()["error_code"] == "INVALID_REQUEST"
+    assert client.post("/scans/nope/measurement-references", json=body).status_code == 404
