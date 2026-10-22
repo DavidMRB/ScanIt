@@ -48,6 +48,33 @@ class Settings:
     scale_max_relative_difference: float = 0.10
     scale_invalid_relative_difference: float = 0.50
 
+    # Geometría con Open3D (Task 009). Los umbrales `*_ratio` son relativos a la diagonal
+    # robusta de la nube (percentiles 2-98), así que valen con o sin escala métrica.
+    # Son supuestos iniciales, sin calibrar con escaneos reales.
+    geometry_min_points: int = 500
+    geometry_seed: int = 0                       # RANSAC reproducible
+    geometry_voxel_ratio: float = 0.005
+    outlier_neighbors: int = 20
+    outlier_std_ratio: float = 2.0
+    gravity_max_mean_spread_deg: float = 15.0    # coherencia entre orientaciones ARKit y COLMAP
+    plane_distance_ratio: float = 0.01
+    plane_ransac_iterations: int = 1000
+    plane_min_inlier_ratio: float = 0.03
+    plane_max_count: int = 12
+    plane_orientation_tolerance_deg: float = 15.0
+    plane_merge_angle_deg: float = 10.0
+    plane_merge_distance_ratio: float = 0.02
+    plane_extent_percentile: float = 1.0
+    min_room_height_ratio: float = 0.15
+    corner_min_angle_deg: float = 30.0
+    corner_extent_tolerance_ratio: float = 0.05
+    crop_margin_ratio: float = 0.05              # margen del recorte a la envolvente de las superficies
+    geometry_build_mesh: bool = True
+    normal_radius_ratio: float = 0.03
+    normal_max_neighbors: int = 30
+    poisson_depth: int = 8
+    poisson_density_trim_quantile: float = 0.05
+
     # COLMAP (Task 008). Perfil inicial conservador para 4 GB de VRAM. La build
     # instalada es "without CUDA": MVS exige una build con CUDA (ver MVS_CUDA_UNAVAILABLE).
     colmap_binary: str = "colmap"

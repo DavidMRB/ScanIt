@@ -66,7 +66,8 @@ def dataset(tmp_path_factory):
         fid = f"frame-{i:06d}"
         cv2.imwrite(str(images / f"{fid}.jpg"), image, [cv2.IMWRITE_JPEG_QUALITY, 95])
         frames.append({"frame_id": fid, "image_width": room.W, "image_height": room.H,
-                       "intrinsics": {"values": room.K.tolist()}})
+                       "intrinsics": {"values": room.K.tolist()},
+                       "camera_transform": {"values": transform.tolist()}})
         centers.append(transform[:3, 3])
     return root, images, frames, np.array(centers)
 

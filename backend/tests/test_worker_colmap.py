@@ -25,7 +25,7 @@ def upload_all(client, scan_id, images, frames):
         meta = {
             "frame_id": fid, "file": f"frames/{fid}.jpg", "timestamp": float(fid[-6:]),
             "camera_transform": {"rows": 4, "columns": 4, "convention": "arkit-camera-to-world",
-                                 "values": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]},
+                                 "values": f["camera_transform"]["values"]},
             "intrinsics": {"rows": 3, "columns": 3, "convention": "pixel", "values": room.K.tolist()},
             "image_width": room.W, "image_height": room.H,
             "tracking_state": "normal", "orientation": "landscape_right",
@@ -58,6 +58,23 @@ def test_job_reconstructs_then_fails_explicitly_until_next_stages_exist(dataset,
     result = json.loads((Path(settings.scan_dir(scan_id)) / "jobs" / job["job_id"] / "colmap"
                          / "colmap_result.json").read_text())
     assert result["sfm"]["registered_count"] >= 22 and result["mvs"]["status"] == "skipped"
+
+    # Escala (006c) y geometría (009): sin referencia queda sin escala, pero la
+    # habitación sintética (4 x 2,5 x 5 m) se orienta y se descompone en planos.
+    job_dir = Path(settings.scan_dir(scan_id)) / "jobs" / job["job_id"]
+    assert json.loads((job_dir / "scale.json").read_text())["scale_source"] == "unscaled"
+    geometry = json.loads((job_dir / "geometry" / "geometry.json").read_text())
+    kinds = [s["kind"] for s in geometry["spatial_result"]["surfaces"]]
+    assert kinds.count("wall") == 4
+    # Las cámaras de la habitación sintética miran hacia fuera sin ver suelo ni techo:
+    # se avisa en vez de inventarlos.
+    assert {"NO_FLOOR_DETECTED", "NO_CEILING_DETECTED"} <= {w["code"] for w in geometry["warnings"]}
+    lengths = sorted(w["length"] for w in geometry["dimensions"]["wall_lengths"])
+    assert lengths[2] / lengths[1] == pytest.approx(5 / 4, rel=0.03)   # paredes de 5 y 4 m, en unidades COLMAP
+    assert geometry["quality"]["gravity_spread"]["max_deg"] < 1.0
+    assert (job_dir / "geometry" / "cloud.ply").is_file() and (job_dir / "geometry" / "mesh.ply").is_file()
+    assert "Geometría:" in done["log"]
+    assert geometry["spatial_result"]["coordinate_system"]["unit"] == "arbitrary_unit"
 
 
 def test_mvs_without_cuda_fails_the_job_with_explicit_code(dataset, tmp_path):  # noqa: F811

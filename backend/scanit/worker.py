@@ -15,9 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+import open3d as o3d
+
 from .aruco import ArucoError
 from .colmap import ColmapParams, reconstruct
 from .config import Settings
+from .geometry import GeometryResult, load_cloud, process_geometry
 from .pipeline_error import PipelineError
 from .scale import estimate_scale, unscaled_result
 from .statuses import CalibrationStatus, ProcessingStatus, ReferenceDecision, ScaleSource
@@ -88,10 +91,36 @@ def scale_stage(ctx: JobContext, colmap_workspace: Path) -> dict[str, Any]:
     return result
 
 
+def geometry_stage(ctx: JobContext, colmap_workspace: Path, scale: dict[str, Any]) -> GeometryResult:
+    """Geometría con Open3D (Task 009): orientación por gravedad, escala de la
+    Task 006c, limpieza, planos, esquinas y malla. Escribe `cloud.ply`,
+    `mesh.ply` y `geometry.json` en `jobs/<job_id>/geometry/`."""
+    ctx.set_status(ProcessingStatus.SCALING, "geometry")
+    poses_file = colmap_workspace / "poses.json"
+    if not poses_file.is_file():
+        raise PipelineError("POSES_NOT_FOUND", f"No existe {poses_file}; falta la reconstrucción SfM.")
+    poses = json.loads(poses_file.read_text(encoding="utf-8"))
+    points, colors, source, warnings = load_cloud(colmap_workspace, ctx.settings)
+    ctx.log(f"Geometría: {len(points)} puntos ({source}); escala {scale['scale_factor']}")
+    result = process_geometry(points, colors, poses["images"], ctx.store.frame_metadata(ctx.job["scan_id"]),
+                              scale["scale_factor"], ctx.settings, source, warnings)
+    out = colmap_workspace.parent / "geometry"
+    out.mkdir(parents=True, exist_ok=True)
+    o3d.io.write_point_cloud(str(out / "cloud.ply"), result.cloud)
+    if result.mesh is not None:
+        o3d.io.write_triangle_mesh(str(out / "mesh.ply"), result.mesh)
+    (out / "geometry.json").write_text(json.dumps(result.summary(), indent=2), encoding="utf-8")
+    for warning in result.warnings:
+        ctx.log(f"Geometría: {warning['code']}: {warning['message']}")
+    ctx.log(f"Geometría: {len(result.spatial_result['surfaces'])} superficies, "
+            f"{result.quality['corner_count']} esquinas; salida en {out}")
+    return result
+
+
 def colmap_pipeline(ctx: JobContext) -> None:
-    """Reconstrucción COLMAP (Task 008) y escala (Task 006c). Las etapas
-    posteriores (Open3D 009, mediciones 010, GLB 011) aún no existen, así que el
-    job termina en `FAILED` explícito; los artefactos quedan en disco."""
+    """Reconstrucción COLMAP (Task 008), escala (Task 006c) y geometría (Task
+    009). Las etapas posteriores (mediciones 010, GLB 011) aún no existen, así
+    que el job termina en `FAILED` explícito; los artefactos quedan en disco."""
     params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
@@ -99,11 +128,12 @@ def colmap_pipeline(ctx: JobContext) -> None:
     reconstruct(workspace, ctx.scan_dir / "frames", frames, params, ctx.log,
                 on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage))
     ctx.log(f"Reconstrucción COLMAP completada en {workspace}")
-    scale_stage(ctx, workspace)
+    scale = scale_stage(ctx, workspace)
+    geometry_stage(ctx, workspace, scale)
     raise PipelineError(
         "PIPELINE_NOT_IMPLEMENTED",
-        "Reconstrucción y escala completadas; las etapas posteriores (Open3D 009, "
-        "mediciones 010, GLB 011) aún no están implementadas.")
+        "Reconstrucción, escala y geometría completadas; las etapas posteriores "
+        "(mediciones 010, GLB 011) aún no están implementadas.")
 
 
 def run_once(store: JobStore, settings: Settings, pipeline: Pipeline) -> bool:
