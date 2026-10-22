@@ -146,6 +146,50 @@ class FrameBatchResponse(Strict):
     frame_count: int
 
 
+# --- Comprobación de la referencia (006b) -------------------------------------
+
+class ReferenceCheckRequest(Strict):
+    # Subconjunto de frames ya subidos; si se omite, el backend elige frames
+    # repartidos por timestamp hasta `check_max_frames`.
+    frame_ids: list[Identifier] | None = Field(default=None, min_length=1)
+
+
+class MarkerEvidence(Strict):
+    marker_id: int
+    observation_count: int
+    frame_count: int
+    view_angle_spread_deg: float | None
+    position_rms_m: float | None
+
+
+class ScaleEvidence(Strict):
+    known_separation_m: float
+    estimated_separation_m: float | None
+    relative_difference: float | None
+    consistent: bool | None
+
+
+class CheckReason(Strict):
+    code: str
+    message: str
+    marker_id: int | None
+
+
+class ReferenceCheckResponse(Strict):
+    scan_id: str
+    # `true` si el escaneo puede cerrarse con la referencia; si no, repetir.
+    sufficient: bool
+    calibration_status: CalibrationStatus
+    scale_source: ScaleSource
+    metric_status: MetricStatus
+    frames_checked: int
+    frames_with_detections: int
+    markers: list[MarkerEvidence]
+    scale_evidence: ScaleEvidence
+    reasons: list[CheckReason]
+    ignored: dict[str, Any]
+
+
 # --- Jobs ------------------------------------------------------------------
 
 class ProcessRequest(Strict):

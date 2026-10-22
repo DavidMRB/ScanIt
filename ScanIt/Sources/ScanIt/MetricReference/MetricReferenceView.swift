@@ -108,3 +108,30 @@ struct ReferenceCaptureNotice: View {
         }
     }
 }
+
+/// Resultado de la comprobación previa: dice si la referencia apareció lo
+/// bastante o qué hay que repetir. Los motivos vienen del backend.
+struct ReferenceCheckResultView: View {
+    let result: ReferenceCheckResponse
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if result.sufficient {
+                Text("Referencia suficiente: puedes cerrar el escaneo.").font(.headline)
+            } else {
+                Text("Referencia insuficiente: repite el recorrido mostrando los dos marcadores.")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+            }
+            Text("Frames comprobados: \(result.framesChecked) · con marcadores: \(result.framesWithDetections)")
+                .font(.footnote)
+            ForEach(result.markers, id: \.markerId) { marker in
+                Text("Marcador \(marker.markerId): \(marker.frameCount) frames")
+                    .font(.footnote)
+            }
+            ForEach(result.reasons, id: \.self.code) { reason in
+                Text("• \(reason.message)").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}

@@ -27,6 +27,17 @@ class Settings:
     min_marker_separation_m: float = 0.30
     max_marker_separation_m: float = 5.0
 
+    # Comprobación previa de la referencia (Task 006b). Criterios provisionales de
+    # consistencia: no son umbrales de cobertura ni de precisión final, que se
+    # validarán empíricamente (Tasks 010/017).
+    check_max_frames: int = 60
+    min_marker_pixels: float = 20.0
+    max_reprojection_error_px: float = 3.0
+    min_frames_per_marker: int = 3
+    min_view_angle_spread_deg: float = 10.0
+    max_marker_position_rms_m: float = 0.10
+    max_separation_relative_difference: float = 0.15
+
     # Worker
     worker_poll_seconds: float = 1.0
     max_job_log_chars: int = 20000

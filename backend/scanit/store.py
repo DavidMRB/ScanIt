@@ -70,6 +70,24 @@ CREATE TABLE IF NOT EXISTS measurement_references (
     note TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS aruco_observations (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id),
+    frame_id TEXT NOT NULL,
+    marker_id INTEGER NOT NULL,
+    board_id TEXT NOT NULL,
+    timestamp REAL NOT NULL,
+    corners TEXT NOT NULL,
+    reprojection_error_px REAL NOT NULL,
+    marker_pixel_size REAL NOT NULL,
+    camera_position TEXT NOT NULL,
+    marker_world_center TEXT NOT NULL,
+    PRIMARY KEY (scan_id, frame_id, marker_id)
+);
+CREATE TABLE IF NOT EXISTS reference_checks (
+    scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
+    body TEXT NOT NULL,
+    checked_at TEXT NOT NULL
+);
 """
 
 _ACTIVE = tuple(s.value for s in ACTIVE_PROCESSING_STATUSES)
@@ -148,6 +166,39 @@ class JobStore:
                 "UPDATE scans SET metric_reference=?, calibration_status=? WHERE scan_id=?",
                 (json.dumps(reference), calibration_status.value, scan_id),
             )
+
+    # --- Referencia ArUco (006b) --------------------------------------------
+
+    def save_reference_check(self, scan_id: str, board_id: str, checked_frame_ids: list[str],
+                             observations: list[Any], result: dict[str, Any],
+                             status: CalibrationStatus) -> None:
+        """Sustituye las observaciones de los frames comprobados, guarda el
+        resultado y actualiza `calibration_status` en una sola transacción."""
+        with self._tx() as db:
+            if checked_frame_ids:
+                marks = ",".join("?" * len(checked_frame_ids))
+                db.execute(f"DELETE FROM aruco_observations WHERE scan_id=? AND frame_id IN ({marks})",
+                           (scan_id, *checked_frame_ids))
+            db.executemany(
+                "INSERT INTO aruco_observations VALUES (?,?,?,?,?,?,?,?,?,?)",
+                [(scan_id, o.frame_id, o.marker_id, board_id, o.timestamp, json.dumps(o.corners),
+                  o.reprojection_error_px, o.marker_pixel_size, json.dumps(o.camera_position),
+                  json.dumps(o.marker_world_center)) for o in observations],
+            )
+            db.execute("INSERT OR REPLACE INTO reference_checks VALUES (?,?,?)",
+                       (scan_id, json.dumps(result), utcnow()))
+            db.execute("UPDATE scans SET calibration_status=? WHERE scan_id=?", (status.value, scan_id))
+
+    def get_reference_check(self, scan_id: str) -> dict[str, Any] | None:
+        with self._read() as db:
+            row = db.execute("SELECT body FROM reference_checks WHERE scan_id=?", (scan_id,)).fetchone()
+        return json.loads(row["body"]) if row else None
+
+    def list_aruco_observations(self, scan_id: str) -> list[dict[str, Any]]:
+        with self._read() as db:
+            rows = db.execute("SELECT * FROM aruco_observations WHERE scan_id=? ORDER BY timestamp, marker_id",
+                              (scan_id,))
+            return [dict(r) for r in rows]
 
     # --- Frames ------------------------------------------------------------
 

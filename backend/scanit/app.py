@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, File, Form, Request, UploadFile
 from pydantic import ValidationError
 
+from . import aruco, reference_check
 from .config import Settings
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .schemas import (
@@ -26,6 +27,8 @@ from .schemas import (
     MetricReferenceRequest,
     ModelsResponse,
     ProcessRequest,
+    ReferenceCheckRequest,
+    ReferenceCheckResponse,
     ScanCreate,
     ScanResponse,
 )
@@ -207,6 +210,73 @@ def put_metric_reference(scan_id: str, body: MetricReferenceRequest, request: Re
 
     store.set_metric_reference(scan_id, body.model_dump(mode="json"), status)
     return _scan_response(store, _scan_or_404(store, scan_id))
+
+
+@router.post("/scans/{scan_id}/metric-reference/check", response_model=ReferenceCheckResponse)
+def check_metric_reference(scan_id: str, request: Request,
+                           body: ReferenceCheckRequest | None = None) -> ReferenceCheckResponse:
+    """Detecta ArUco en un subconjunto de frames y responde si la referencia
+    basta para cerrar el escaneo. No cambia `scale_source` (Task 006c). Si la
+    evidencia no es suficiente deja `calibration_status=UNCALIBRATED`; si lo
+    es, `REFERENCE_DETECTED`. Se puede repetir tras subir más frames."""
+    store, settings = _store(request), _settings(request)
+    scan = _scan_or_404(store, scan_id)
+    _require_open(store, scan_id)
+    reference = scan["metric_reference"]
+    if not reference or reference["decision"] != ReferenceDecision.USE_REFERENCE.value:
+        raise conflict("METRIC_REFERENCE_NOT_ENABLED",
+                       "Registra 'use_reference' con la board y sus dimensiones antes de comprobar.")
+
+    frames = {f["frame_id"]: f for f in store.frame_metadata(scan_id)}
+    if not frames:
+        raise conflict("NO_FRAMES_UPLOADED", "Sube frames antes de comprobar la referencia.")
+    requested = body.frame_ids if body and body.frame_ids else None
+    if requested is not None:
+        unknown = sorted(set(requested) - set(frames))
+        if unknown:
+            raise bad_request("UNKNOWN_FRAME_IDS", "Frames no recibidos.", {"frame_ids": unknown})
+        if len(set(requested)) > settings.check_max_frames:
+            raise bad_request("TOO_MANY_FRAMES_TO_CHECK",
+                              f"Se admiten como máximo {settings.check_max_frames} frames por comprobación.")
+        chosen = sorted(set(requested), key=lambda i: frames[i]["timestamp"])
+    else:
+        ordered = sorted(frames, key=lambda i: frames[i]["timestamp"])
+        step = max(1, -(-len(ordered) // settings.check_max_frames))
+        chosen = ordered[::step][: settings.check_max_frames]
+
+    board, dims = reference["board"], reference["known_dimensions"]
+    required = board["marker_ids"][:2]  # el par cuya separación registra el usuario
+    detector = aruco.make_detector(board["dictionary"])
+    observations: list[aruco.Observation] = []
+    unexpected: set[int] = set()
+    ambiguous: set[int] = set()
+    low_quality = 0
+    try:
+        for frame_id in chosen:
+            found = aruco.detect_frame(
+                detector, settings.scan_dir(scan_id) / "frames" / f"{frame_id}.jpg", frames[frame_id],
+                set(required), dims["printed_marker_side_m"], settings.min_marker_pixels,
+                settings.max_reprojection_error_px)
+            observations += found.observations
+            unexpected |= found.unexpected_marker_ids
+            ambiguous |= found.ambiguous_ids
+            low_quality += found.low_quality
+    except aruco.ArucoError as exc:
+        raise ApiError(500, exc.error_code, exc.message) from exc
+
+    result = reference_check.evaluate(
+        observations, required, dims["marker_separation_m"], len(chosen),
+        {"unexpected_marker_ids": sorted(unexpected), "ambiguous_marker_ids": sorted(ambiguous),
+         "low_quality_detections": low_quality},
+        settings)
+    status = CalibrationStatus.REFERENCE_DETECTED if result["sufficient"] else CalibrationStatus.UNCALIBRATED
+    store.save_reference_check(scan_id, board["board_id"], chosen, observations, result, status)
+    logger.info("Escaneo %s: comprobación de referencia suficiente=%s", scan_id, result["sufficient"])
+
+    scale = ScaleSource(scan["scale_source"])
+    return ReferenceCheckResponse(
+        scan_id=scan_id, calibration_status=status, scale_source=scale,
+        metric_status=derive_metric_status(scale, status), **result)
 
 
 @router.post("/scans/{scan_id}/process", response_model=JobResponse, status_code=202)
