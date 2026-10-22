@@ -21,6 +21,9 @@ final class ScanSession {
     /// Identificador asignado por el backend; `nil` hasta crear el escaneo.
     var scanID: String?
     let metricReference = MetricReference()
+    /// Si se solicita altura, el techo es requisito de captura (MVP-SCOPE §6).
+    /// La interfaz para elegirlo llega en una task posterior.
+    var requiresHeight = true
 
     /// Avanza a la fase siguiente. No hay avance desde `result`.
     func advance() {

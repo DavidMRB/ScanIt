@@ -1,0 +1,278 @@
+import Foundation
+
+/// Motivo de rechazo de un frame; se registra en el log de selección.
+enum RejectionReason: String, Codable, Sendable {
+    case trackingNotNormal = "tracking_not_normal"
+    case lowResolution = "low_resolution"
+    case excessiveLinearSpeed = "excessive_linear_speed"
+    case excessiveAngularSpeed = "excessive_angular_speed"
+    case blurry
+    case underexposed
+    case overexposed
+    case insufficientSeparation = "insufficient_separation"
+    case redundantZone = "redundant_zone"
+    case acceptedLimitReached = "accepted_limit_reached"
+
+    var isTooFast: Bool {
+        self == .excessiveLinearSpeed || self == .excessiveAngularSpeed || self == .blurry
+    }
+}
+
+enum SelectionDecision: Sendable {
+    case accepted(zone: String)
+    case rejected(RejectionReason, zone: String)
+}
+
+/// Motivos por los que aún no se puede finalizar el escaneo.
+enum InsufficiencyReason: Hashable, Codable, Sendable {
+    case tooFewFrames
+    case wallSectorUncovered(Int)
+    case floorUncovered
+    case ceilingUncovered
+}
+
+/// Estado de cobertura y guía para la interfaz.
+struct GuidanceSnapshot: Sendable {
+    var instruction: GuidanceInstruction?
+    var canFinish = false
+    var insufficiencies: [InsufficiencyReason] = []
+    var acceptedCount = 0
+    var rejectedCount = 0
+    var wallSectorCounts: [Int] = []
+    var floorCount = 0
+    var ceilingCount = 0
+    var currentZone = ""
+}
+
+struct SelectionLogEntry: Codable, Sendable {
+    let timestamp: TimeInterval
+    let accepted: Bool
+    let rejectionReason: RejectionReason?
+    let zone: String
+    let blurVariance: Double
+    let meanLuma: Double
+    let linearSpeed: Double
+    let angularSpeedDegrees: Double
+}
+
+/// Registro de la heurística (criterio de la Task 005): configuración usada y
+/// una entrada por frame evaluado, para poder ajustar los umbrales después.
+struct SelectionLog: Codable, Sendable {
+    let heuristicVersion: Int
+    let requiresHeight: Bool
+    let configuration: SelectionConfiguration
+    let entries: [SelectionLogEntry]
+}
+
+/// Selección automática por calidad, separación y cobertura. Solo usa poses
+/// ARKit y calidad de imagen; la validación de solapamiento visual la hace
+/// COLMAP después. Debe llamarse en orden de timestamp desde una cola serie.
+///
+/// Geometría (mundo ARKit, y arriba, cámara mira hacia -Z local):
+/// `forward = -columna2`, `pitch = asin(forward.y)`,
+/// `yaw = atan2(forward.x, -forward.z)`. Las vistas con pitch dentro de
+/// [floor, ceiling] son pared y se asignan a uno de `yawSectorCount` sectores.
+final class FrameSelector: @unchecked Sendable {
+    static let heuristicVersion = 1
+
+    private let config: SelectionConfiguration
+    private let requiresHeight: Bool
+    private let lock = NSLock()
+
+    private var previousPose: (timestamp: TimeInterval, transform: [Float])?
+    private var lastAccepted: [Float]?
+    private var wallCounts: [Int]
+    private var floorCount = 0
+    private var ceilingCount = 0
+    private var accepted = 0
+    private var rejected = 0
+    private var recent: [Bool] = []   // true = rechazo por velocidad/desenfoque
+    private var entries: [SelectionLogEntry] = []
+    private var currentZone = ""
+    private var currentCell: Cell = .wall(0)
+
+    private enum Cell: Equatable { case wall(Int), floor, ceiling }
+
+    init(configuration: SelectionConfiguration, requiresHeight: Bool) {
+        config = configuration
+        self.requiresHeight = requiresHeight
+        wallCounts = Array(repeating: 0, count: configuration.yawSectorCount)
+    }
+
+    func evaluate(metadata m: CapturedFrameMetadata, quality q: FrameQuality) -> SelectionDecision {
+        lock.withLock {
+            let t = m.cameraTransform
+            let cell = cell(for: t)
+            let zone = Self.label(cell)
+            currentCell = cell
+            currentZone = zone
+
+            var linear = 0.0
+            var angular = 0.0
+            if let prev = previousPose {
+                let dt = m.timestamp - prev.timestamp
+                if dt > 0 {
+                    linear = Self.distance(t, prev.transform) / dt
+                    angular = Self.rotationDegrees(t, prev.transform) / dt
+                }
+            }
+            previousPose = (m.timestamp, t)
+
+            let reason = rejection(m, q, cell, linear, angular, t)
+            let decision: SelectionDecision
+            if let reason {
+                rejected += 1
+                decision = .rejected(reason, zone: zone)
+            } else {
+                accepted += 1
+                lastAccepted = t
+                increment(cell)
+                decision = .accepted(zone: zone)
+            }
+            recent.append(reason?.isTooFast ?? false)
+            if recent.count > config.recentDecisionWindow { recent.removeFirst() }
+            entries.append(SelectionLogEntry(
+                timestamp: m.timestamp, accepted: reason == nil, rejectionReason: reason,
+                zone: zone, blurVariance: q.blurVariance, meanLuma: q.meanLuma,
+                linearSpeed: linear, angularSpeedDegrees: angular))
+            return decision
+        }
+    }
+
+    var snapshot: GuidanceSnapshot {
+        lock.withLock {
+            let missing = insufficiencies()
+            return GuidanceSnapshot(
+                instruction: instruction(missing: missing),
+                canFinish: missing.isEmpty,
+                insufficiencies: missing,
+                acceptedCount: accepted,
+                rejectedCount: rejected,
+                wallSectorCounts: wallCounts,
+                floorCount: floorCount,
+                ceilingCount: ceilingCount,
+                currentZone: currentZone)
+        }
+    }
+
+    var log: SelectionLog {
+        lock.withLock {
+            SelectionLog(heuristicVersion: Self.heuristicVersion, requiresHeight: requiresHeight,
+                         configuration: config, entries: entries)
+        }
+    }
+
+    // MARK: - Decisión
+
+    private func rejection(_ m: CapturedFrameMetadata, _ q: FrameQuality, _ cell: Cell,
+                           _ linear: Double, _ angular: Double, _ t: [Float]) -> RejectionReason? {
+        if accepted >= config.maxAcceptedFrames { return .acceptedLimitReached }
+        if m.trackingState != "normal" { return .trackingNotNormal }
+        if m.imageWidth < config.minImageWidth { return .lowResolution }
+        if linear > config.maxLinearSpeed { return .excessiveLinearSpeed }
+        if angular > config.maxAngularSpeedDegrees { return .excessiveAngularSpeed }
+        if q.blurVariance < config.minBlurVariance { return .blurry }
+        if q.meanLuma < config.minMeanLuma { return .underexposed }
+        if q.meanLuma > config.maxMeanLuma { return .overexposed }
+        if let last = lastAccepted,
+           Self.distance(t, last) < config.minTranslation,
+           Self.rotationDegrees(t, last) < config.minRotationDegrees {
+            return .insufficientSeparation
+        }
+        if count(cell) >= config.maxFramesPerCell { return .redundantZone }
+        return nil
+    }
+
+    // MARK: - Cobertura y guía
+
+    private func insufficiencies() -> [InsufficiencyReason] {
+        var out: [InsufficiencyReason] = []
+        if accepted < config.minAcceptedFrames { out.append(.tooFewFrames) }
+        for (i, c) in wallCounts.enumerated() where c < config.framesPerCellTarget {
+            out.append(.wallSectorUncovered(i))
+        }
+        if floorCount < config.framesPerCellTarget { out.append(.floorUncovered) }
+        if requiresHeight && ceilingCount < config.framesPerCellTarget { out.append(.ceilingUncovered) }
+        return out
+    }
+
+    private func instruction(missing: [InsufficiencyReason]) -> GuidanceInstruction? {
+        if missing.isEmpty { return nil }
+        if recent.count >= config.recentDecisionWindow,
+           Double(recent.filter { $0 }.count) / Double(recent.count) >= config.recentSlowFraction {
+            return .moveSlowlySideways
+        }
+        let uncoveredWalls = missing.compactMap { r -> Int? in
+            if case .wallSectorUncovered(let i) = r { return i } else { return nil }
+        }
+        if !uncoveredWalls.isEmpty {
+            if case .wall(let s) = currentCell, uncoveredWalls.contains(s) {
+                return wallCounts[s] == 0 ? .focusCurrentWall : .moveSlowlySideways
+            }
+            let target = nextSector(after: currentCell, among: uncoveredWalls)
+            return wallCounts[target] == 0 ? .turnToNextWall : .revisitUncoveredZone
+        }
+        if missing.contains(.floorUncovered) { return .coverFloor }
+        if missing.contains(.ceilingUncovered) { return .coverCeiling }
+        return .moveSlowlySideways   // solo faltan frames totales
+    }
+
+    private func nextSector(after cell: Cell, among sectors: [Int]) -> Int {
+        let n = config.yawSectorCount
+        let start: Int
+        if case .wall(let s) = cell { start = s } else { start = 0 }
+        for step in 1...n where sectors.contains((start + step) % n) { return (start + step) % n }
+        return sectors[0]
+    }
+
+    private func cell(for t: [Float]) -> Cell {
+        let fx = Double(-t[8]), fy = Double(-t[9]), fz = Double(-t[10])
+        let pitch = asin(max(-1, min(1, fy))) * 180 / .pi
+        if pitch >= config.ceilingPitchDegrees { return .ceiling }
+        if pitch <= config.floorPitchDegrees { return .floor }
+        let yaw = atan2(fx, -fz)                       // -π...π
+        let fraction = (yaw + .pi) / (2 * .pi)
+        let sector = min(config.yawSectorCount - 1, Int(fraction * Double(config.yawSectorCount)))
+        return .wall(sector)
+    }
+
+    private func count(_ cell: Cell) -> Int {
+        switch cell {
+        case .wall(let s): return wallCounts[s]
+        case .floor: return floorCount
+        case .ceiling: return ceilingCount
+        }
+    }
+
+    private func increment(_ cell: Cell) {
+        switch cell {
+        case .wall(let s): wallCounts[s] += 1
+        case .floor: floorCount += 1
+        case .ceiling: ceilingCount += 1
+        }
+    }
+
+    private static func label(_ cell: Cell) -> String {
+        switch cell {
+        case .wall(let s): return "wall_\(s)"
+        case .floor: return "floor"
+        case .ceiling: return "ceiling"
+        }
+    }
+
+    // MARK: - Geometría sobre matrices column-major 4x4
+
+    private static func distance(_ a: [Float], _ b: [Float]) -> Double {
+        let dx = Double(a[12] - b[12]), dy = Double(a[13] - b[13]), dz = Double(a[14] - b[14])
+        return (dx * dx + dy * dy + dz * dz).squareRoot()
+    }
+
+    /// Ángulo entre rotaciones: cos θ = (tr(RaᵀRb) − 1) / 2.
+    private static func rotationDegrees(_ a: [Float], _ b: [Float]) -> Double {
+        var trace = 0.0
+        for col in 0..<3 {
+            for row in 0..<3 { trace += Double(a[col * 4 + row]) * Double(b[col * 4 + row]) }
+        }
+        return acos(max(-1, min(1, (trace - 1) / 2))) * 180 / .pi
+    }
+}

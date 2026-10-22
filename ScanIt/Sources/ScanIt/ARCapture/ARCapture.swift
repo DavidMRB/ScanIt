@@ -22,13 +22,17 @@ struct CapturedFrameMetadata: Sendable {
     let orientation: String
 }
 
-/// Frame candidato: imagen ya escrita en disco junto con los metadatos del
+/// Frame aceptado: imagen ya escrita en disco junto con los metadatos del
 /// mismo `ARFrame`. Se crea solo cuando ambos existen, de modo que la
 /// asociación imagen ↔ metadatos es inequívoca (`metadata.frameID` es el
 /// nombre del archivo).
 struct CandidateFrame: Sendable {
     let metadata: CapturedFrameMetadata
     let imageURL: URL
+    /// Indicadores de calidad calculados por ScanIt (spec 02).
+    let quality: FrameQuality
+    /// Zona o etapa de captura (spec 02), p. ej. `wall_3`, `floor`, `ceiling`.
+    let zone: String
 }
 
 /// Contrato de captura sobre una única `ARSession`. No debe crearse una
@@ -40,16 +44,49 @@ protocol FrameCapturing: AnyObject {
 }
 
 /// Valores ajustables de la captura (regla 7 de `docs/MVP-SCOPE.md`).
-struct CaptureConfiguration: Sendable {
-    /// Separación mínima entre frames candidatos, en segundos.
+struct CaptureConfiguration: Codable, Sendable {
+    /// Separación mínima entre frames evaluados, en segundos.
     var candidateInterval: TimeInterval = 0.2
-    /// Calidad JPEG (0...1) de los candidatos.
+    /// Calidad JPEG (0...1) de los frames aceptados.
     var jpegQuality: Double = 0.9
-    /// Codificaciones simultáneas permitidas; si se supera, el frame se descarta
-    /// y se contabiliza en `droppedFrameCount`.
-    var maxInFlightWrites: Int = 2
-    /// Tope de candidatos en disco; la Task 005 decide cuáles se conservan.
-    var maxStoredCandidates: Int = 600
+    /// Frames en cola de evaluación permitidos; si se supera, el frame se
+    /// descarta y se contabiliza en `droppedFrameCount`.
+    var maxInFlight: Int = 3
+    var selection = SelectionConfiguration()
+}
+
+/// Umbrales de calidad, selección y cobertura (Task 005). Los valores son
+/// puntos de partida sin calibrar con datos reales.
+struct SelectionConfiguration: Codable, Sendable {
+    // Calidad del frame
+    /// Ancho de la imagen en escala de grises sobre la que se mide la calidad.
+    var qualityImageWidth: Int = 160
+    /// Varianza mínima del Laplaciano (sobre la imagen reducida).
+    var minBlurVariance: Double = 30
+    var minMeanLuma: Double = 40
+    var maxMeanLuma: Double = 220
+    var minImageWidth: Int = 1280
+    var maxLinearSpeed: Double = 0.5      // m/s
+    var maxAngularSpeedDegrees: Double = 45 // °/s
+
+    // Separación respecto al último frame aceptado: basta una de las dos.
+    var minTranslation: Double = 0.10     // m
+    var minRotationDegrees: Double = 8
+
+    // Cobertura
+    var yawSectorCount: Int = 8
+    /// Inclinación (°) a partir de la cual la vista se considera techo/suelo.
+    var ceilingPitchDegrees: Double = 35
+    var floorPitchDegrees: Double = -35
+    /// Frames aceptados que dan por cubierta una celda.
+    var framesPerCellTarget: Int = 3
+    /// Tope por celda; más frames en la misma celda se rechazan por redundantes.
+    var maxFramesPerCell: Int = 12
+    var minAcceptedFrames: Int = 30
+    var maxAcceptedFrames: Int = 400
+    /// Ventana de decisiones recientes para detectar movimiento demasiado rápido.
+    var recentDecisionWindow: Int = 10
+    var recentSlowFraction: Double = 0.5
 }
 
 /// Errores explícitos de captura; no hay fallbacks silenciosos.

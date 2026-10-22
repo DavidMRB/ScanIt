@@ -6,20 +6,23 @@ import Observation
 import SwiftUI
 
 /// Captura continua sobre una única `ARSession`: la misma sesión alimenta el
-/// preview (`ARPreviewView`) y los frames candidatos. No existe
-/// `AVCaptureSession`; `AVCaptureDevice` solo se usa para el permiso.
+/// preview (`ARPreviewView`) y los frames. No existe `AVCaptureSession`;
+/// `AVCaptureDevice` solo se usa para el permiso.
 ///
-/// Los frames llegan en una cola serie propia (no la principal). La
-/// codificación JPEG ocurre en otra cola, con tope de trabajos simultáneos.
+/// Los frames llegan en una cola serie propia (no la principal). Calidad,
+/// selección y codificación JPEG ocurren en otra cola serie, con tope de
+/// frames en espera. Solo los frames aceptados por `FrameSelector` se guardan.
 @MainActor
 @Observable
 final class ARFrameCapture: FrameCapturing {
     let session = ARSession()
     let configuration: CaptureConfiguration
+    let guidance = CaptureGuidanceState()
+    /// Si se solicita altura, el techo es requisito de captura (MVP-SCOPE §6).
+    var requiresHeight = true
 
     private(set) var isRunning = false
     private(set) var receivedFrameCount = 0
-    private(set) var candidateCount = 0
     private(set) var droppedFrameCount = 0
     private(set) var trackingState = "not_available"
     private(set) var lastError: CaptureError?
@@ -30,7 +33,7 @@ final class ARFrameCapture: FrameCapturing {
         self.configuration = configuration
     }
 
-    var candidates: [CandidateFrame] { ingestor?.store.candidates ?? [] }
+    var acceptedFrames: [CandidateFrame] { ingestor?.store.candidates ?? [] }
 
     func start() async throws {
         lastError = nil
@@ -40,13 +43,13 @@ final class ARFrameCapture: FrameCapturing {
                 throw CaptureError.worldTrackingUnsupported
             }
             ingestor?.store.removeAll()
-            let ingestor = try FrameIngestor(configuration: configuration) { [weak self] event in
+            let ingestor = try FrameIngestor(configuration: configuration, requiresHeight: requiresHeight) { [weak self] event in
                 Task { @MainActor in self?.apply(event) }
             }
             self.ingestor = ingestor
             receivedFrameCount = 0
-            candidateCount = 0
             droppedFrameCount = 0
+            guidance.reset()
             session.delegate = ingestor
             session.delegateQueue = ingestor.queue
             session.run(ARWorldTrackingConfiguration(), options: [.resetTracking, .removeExistingAnchors])
@@ -60,6 +63,7 @@ final class ARFrameCapture: FrameCapturing {
     func stop() {
         session.pause()
         isRunning = false
+        ingestor?.finish()
     }
 
     private func requireCameraPermission() async throws {
@@ -76,11 +80,11 @@ final class ARFrameCapture: FrameCapturing {
 
     private func apply(_ event: FrameIngestor.Event) {
         switch event {
-        case .stats(let received, let candidates, let dropped, let tracking):
+        case .stats(let received, let dropped, let tracking, let snapshot):
             receivedFrameCount = received
-            candidateCount = candidates
             droppedFrameCount = dropped
             trackingState = tracking
+            guidance.update(snapshot)
         case .failure(let error):
             lastError = error
             if case .sessionFailed = error { isRunning = false }
@@ -91,27 +95,31 @@ final class ARFrameCapture: FrameCapturing {
 /// Receptor de `ARFrame` fuera del hilo principal.
 private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
-        case stats(received: Int, candidates: Int, dropped: Int, tracking: String)
+        case stats(received: Int, dropped: Int, tracking: String, snapshot: GuidanceSnapshot)
         case failure(CaptureError)
     }
 
     let queue = DispatchQueue(label: "scanit.arcapture.frames", qos: .userInitiated)
     let store: CandidateFrameStore
     private let config: CaptureConfiguration
+    private let selector: FrameSelector
     private let report: @Sendable (Event) -> Void
-    private let encoder = DispatchQueue(label: "scanit.arcapture.encode", qos: .utility, attributes: .concurrent)
+    /// Serie: la selección depende del orden de los frames.
+    private let processing = DispatchQueue(label: "scanit.arcapture.process", qos: .utility)
     private let ciContext = CIContext()
     private let lock = NSLock()
     private var received = 0
     private var dropped = 0
     private var inFlight = 0
-    private var lastCandidateTimestamp: TimeInterval = -.infinity
+    private var lastEvaluatedTimestamp: TimeInterval = -.infinity
     private var tracking = "not_available"
 
-    init(configuration: CaptureConfiguration, report: @escaping @Sendable (Event) -> Void) throws {
+    init(configuration: CaptureConfiguration, requiresHeight: Bool,
+         report: @escaping @Sendable (Event) -> Void) throws {
         config = configuration
         self.report = report
-        store = try CandidateFrameStore(maxStored: configuration.maxStoredCandidates)
+        selector = FrameSelector(configuration: configuration.selection, requiresHeight: requiresHeight)
+        store = try CandidateFrameStore()
         super.init()
     }
 
@@ -120,33 +128,50 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
         let take: Bool = lock.withLock {
             received += 1
             tracking = state
-            guard frame.timestamp - lastCandidateTimestamp >= config.candidateInterval else { return false }
-            guard inFlight < config.maxInFlightWrites else {
+            guard frame.timestamp - lastEvaluatedTimestamp >= config.candidateInterval else { return false }
+            guard inFlight < config.maxInFlight else {
                 dropped += 1
                 return false
             }
-            lastCandidateTimestamp = frame.timestamp
+            lastEvaluatedTimestamp = frame.timestamp
             inFlight += 1
             return true
         }
         if take {
             // Metadatos e imagen salen del mismo ARFrame. El pixel buffer se
-            // retiene solo durante la codificación para no agotar el pool de ARKit.
+            // retiene solo durante la evaluación para no agotar el pool de ARKit.
             let metadata = Self.metadata(from: frame, trackingState: state)
             nonisolated(unsafe) let buffer = frame.capturedImage
-            encoder.async { [self] in
-                write(buffer, metadata: metadata)
+            processing.async { [self] in
+                process(buffer, metadata: metadata)
             }
         }
-        publishStats()
+        publishStats(force: false)
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         report(.failure(.sessionFailed(error.localizedDescription)))
     }
 
-    private func write(_ buffer: CVPixelBuffer, metadata: CapturedFrameMetadata) {
+    /// Cierra la evaluación pendiente, escribe el log de la heurística y
+    /// publica el estado final.
+    func finish() {
+        processing.async { [self] in
+            do {
+                try store.writeSelectionLog(selector.log)
+            } catch {
+                report(.failure(.storageUnavailable(error.localizedDescription)))
+            }
+            publishStats(force: true)
+        }
+    }
+
+    private func process(_ buffer: CVPixelBuffer, metadata: CapturedFrameMetadata) {
         defer { lock.withLock { inFlight -= 1 } }
+        let (luma, w, h) = Self.lumaThumbnail(buffer, width: config.selection.qualityImageWidth)
+        let quality = FrameQualityAssessor.assess(luma: luma, width: w, height: h)
+        guard case .accepted(let zone) = selector.evaluate(metadata: metadata, quality: quality) else { return }
+
         let url = store.imageURL(for: metadata.frameID)
         do {
             guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
@@ -156,21 +181,36 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
             let data = try ciContext.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer),
                                                         colorSpace: colorSpace, options: options)
             try data.write(to: url)
-            if !store.add(CandidateFrame(metadata: metadata, imageURL: url)) {
-                try? FileManager.default.removeItem(at: url)
-            }
+            store.add(CandidateFrame(metadata: metadata, imageURL: url, quality: quality, zone: zone))
         } catch {
             try? FileManager.default.removeItem(at: url)
             report(.failure(.storageUnavailable(error.localizedDescription)))
         }
     }
 
-    private func publishStats() {
-        let snapshot = lock.withLock { (received, dropped, tracking) }
+    private func publishStats(force: Bool) {
+        let s = lock.withLock { (received, dropped, tracking) }
         // ~2 actualizaciones de UI por segundo a 60 fps.
-        guard snapshot.0 % 30 == 0 else { return }
-        report(.stats(received: snapshot.0, candidates: store.count,
-                      dropped: snapshot.1 + store.rejectedCount, tracking: snapshot.2))
+        guard force || s.0 % 30 == 0 else { return }
+        report(.stats(received: s.0, dropped: s.1, tracking: s.2, snapshot: selector.snapshot))
+    }
+
+    /// Plano de luminancia reducido por muestreo (vecino más cercano).
+    private static func lumaThumbnail(_ buffer: CVPixelBuffer, width: Int) -> ([UInt8], Int, Int) {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let srcW = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let srcH = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!.assumingMemoryBound(to: UInt8.self)
+        let w = min(width, srcW)
+        let h = max(3, srcH * w / srcW)
+        var out = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            let sy = y * srcH / h
+            for x in 0..<w { out[y * w + x] = base[sy * stride + x * srcW / w] }
+        }
+        return (out, w, h)
     }
 
     private static func metadata(from frame: ARFrame, trackingState: String) -> CapturedFrameMetadata {
