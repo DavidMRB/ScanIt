@@ -72,6 +72,13 @@ def test_job_reconstructs_then_fails_explicitly_until_next_stages_exist(dataset,
     lengths = sorted(w["length"] for w in geometry["dimensions"]["wall_lengths"])
     assert lengths[2] / lengths[1] == pytest.approx(5 / 4, rel=0.03)   # paredes de 5 y 4 m, en unidades COLMAP
     assert geometry["quality"]["gravity_spread"]["max_deg"] < 1.0
+    # Mediciones (010): sin escala se conservan, etiquetadas y en unidades arbitrarias.
+    served = client.get(f"/scans/{scan_id}/measurements").json()
+    assert served["metric_status"] == "unscaled"
+    assert [m["type"] for m in served["measurements"]].count("length") == 4
+    assert all(m["unit"] == "arbitrary_unit" and m["value_m"] is None and m["metric_status"] == "unscaled"
+               for m in served["measurements"])
+    assert (job_dir / "measurements.json").is_file()
     assert (job_dir / "geometry" / "cloud.ply").is_file() and (job_dir / "geometry" / "mesh.ply").is_file()
     assert "Geometría:" in done["log"]
     assert geometry["spatial_result"]["coordinate_system"]["unit"] == "arbitrary_unit"

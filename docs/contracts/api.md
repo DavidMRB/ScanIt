@@ -30,3 +30,17 @@ MVP.
 Errores: JSON con `error_code`, `message` y, cuando corresponda, `details`.
 Usar `400` para datos inválidos, `404` para recursos inexistentes, `409` para
 conflictos de estado y `500` solo para errores no recuperables.
+
+## Mediciones
+
+`GET /scans/{scan_id}/measurements` devuelve `scale_source`,
+`calibration_status`, `metric_status`, `measurements` y `references`. Cada
+medición lleva `measurement_id`, `type` (`length`, `height`, `diagonal`,
+`distance`), `value`, `unit` (`m` o `arbitrary_unit`), `value_m` (`null` sin
+escala métrica), `metric_status`, `confidence`, `warnings` y, si hay referencia,
+`m_real`, `absolute_error_m`, `relative_error_percent` y `error_status`.
+
+Identificadores: `wall-N-length`, `room-height`,
+`diagonal-corner-A-corner-B`, `distance-<punto_a>-<punto_b>`. `m_real` se asocia
+por `measurement_id`; las mediciones aproximadas y sin escala se conservan
+etiquetadas, y el error solo se calcula con unidad `m`.

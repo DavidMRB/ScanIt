@@ -21,6 +21,7 @@ from .aruco import ArucoError
 from .colmap import ColmapParams, reconstruct
 from .config import Settings
 from .geometry import GeometryResult, load_cloud, process_geometry
+from .measurements import MeasurementError, build_measurements
 from .pipeline_error import PipelineError
 from .scale import estimate_scale, unscaled_result
 from .statuses import CalibrationStatus, ProcessingStatus, ReferenceDecision, ScaleSource
@@ -117,10 +118,28 @@ def geometry_stage(ctx: JobContext, colmap_workspace: Path, scale: dict[str, Any
     return result
 
 
+def measuring_stage(ctx: JobContext, colmap_workspace: Path, geometry: GeometryResult) -> list[dict[str, Any]]:
+    """Mediciones (Task 010) sobre la geometría y el estado de escala del
+    escaneo. Se conservan también las aproximadas y las sin escala, con su
+    unidad y su `metric_status`. Guarda `measurements.json` y las mediciones en
+    el `JobStore`; el `m_real` y el error se aplican al leer."""
+    ctx.set_status(ProcessingStatus.MEASURING, "measurements")
+    scan = ctx.store.get_scan(ctx.job["scan_id"])
+    try:
+        measurements = build_measurements(geometry.spatial_result, ScaleSource(scan["scale_source"]),
+                                          CalibrationStatus(scan["calibration_status"]))
+    except MeasurementError as exc:
+        raise PipelineError(exc.error_code, exc.message) from exc
+    (colmap_workspace.parent / "measurements.json").write_text(json.dumps(measurements, indent=2), encoding="utf-8")
+    ctx.store.replace_measurements(ctx.job["scan_id"], measurements)
+    ctx.log(f"Mediciones: {len(measurements)} ({scan['scale_source']} / {scan['calibration_status']})")
+    return measurements
+
+
 def colmap_pipeline(ctx: JobContext) -> None:
-    """Reconstrucción COLMAP (Task 008), escala (Task 006c) y geometría (Task
-    009). Las etapas posteriores (mediciones 010, GLB 011) aún no existen, así
-    que el job termina en `FAILED` explícito; los artefactos quedan en disco."""
+    """Reconstrucción COLMAP (Task 008), escala (006c), geometría (009) y
+    mediciones (010). El GLB y `result.json` (Task 011) aún no existen, así que
+    el job termina en `FAILED` explícito; los artefactos quedan en disco."""
     params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
@@ -129,11 +148,12 @@ def colmap_pipeline(ctx: JobContext) -> None:
                 on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage))
     ctx.log(f"Reconstrucción COLMAP completada en {workspace}")
     scale = scale_stage(ctx, workspace)
-    geometry_stage(ctx, workspace, scale)
+    geometry = geometry_stage(ctx, workspace, scale)
+    measuring_stage(ctx, workspace, geometry)
     raise PipelineError(
         "PIPELINE_NOT_IMPLEMENTED",
-        "Reconstrucción, escala y geometría completadas; las etapas posteriores "
-        "(mediciones 010, GLB 011) aún no están implementadas.")
+        "Reconstrucción, escala, geometría y mediciones completadas; el GLB y result.json "
+        "(Task 011) aún no están implementados.")
 
 
 def run_once(store: JobStore, settings: Settings, pipeline: Pipeline) -> bool:

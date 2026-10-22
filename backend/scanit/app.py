@@ -18,6 +18,7 @@ from . import aruco, reference_check
 from .colmap import validate_job_parameters
 from .config import Settings
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
+from .measurements import apply_references
 from .schemas import (
     FrameBatchMetadata,
     FrameBatchResponse,
@@ -316,12 +317,15 @@ def get_job(scan_id: str, job_id: str, request: Request) -> JobResponse:
 
 def _measurements_response(store: JobStore, scan: dict[str, Any]) -> MeasurementsResponse:
     scale = ScaleSource(scan["scale_source"])
+    calibration = CalibrationStatus(scan["calibration_status"])
+    references = store.list_measurement_references(scan["scan_id"])
     return MeasurementsResponse(
         scan_id=scan["scan_id"],
         scale_source=scale,
-        metric_status=derive_metric_status(scale, CalibrationStatus(scan["calibration_status"])),
-        measurements=store.list_measurements(scan["scan_id"]),
-        references=store.list_measurement_references(scan["scan_id"]),
+        calibration_status=calibration,
+        metric_status=derive_metric_status(scale, calibration),
+        measurements=apply_references(store.list_measurements(scan["scan_id"]), references),
+        references=references,
     )
 
 
@@ -334,7 +338,7 @@ def get_measurements(scan_id: str, request: Request) -> MeasurementsResponse:
 @router.post("/scans/{scan_id}/measurement-references", response_model=MeasurementReference, status_code=201)
 def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate,
                               request: Request) -> MeasurementReference:
-    """Registra `m_real`. No calcula el error (Task 010)."""
+    """Registra `m_real`. El error se calcula al leer `GET /measurements`."""
     store = _store(request)
     _scan_or_404(store, scan_id)
     return MeasurementReference(**store.add_measurement_reference(

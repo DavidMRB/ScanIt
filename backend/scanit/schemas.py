@@ -221,8 +221,10 @@ class JobResponse(Strict):
 class MeasurementsResponse(Strict):
     scan_id: str
     scale_source: ScaleSource
+    calibration_status: CalibrationStatus
     metric_status: MetricStatus
-    # Las produce la Task 010; vacío hasta entonces.
+    # Las genera el worker (Task 010) con su `m_real` y su error ya aplicados;
+    # vacío hasta que un job complete la etapa de mediciones.
     measurements: list[dict[str, Any]]
     references: list["MeasurementReference"]
 

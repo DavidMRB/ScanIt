@@ -370,6 +370,14 @@ class JobStore:
 
     # --- Mediciones --------------------------------------------------------
 
+    def replace_measurements(self, scan_id: str, measurements: list[dict[str, Any]]) -> None:
+        """Sustituye las mediciones del escaneo (al reprocesar). Las referencias
+        `m_real` no se tocan: siguen asociadas por `measurement_id`."""
+        with self._tx() as db:
+            db.execute("DELETE FROM measurements WHERE scan_id=?", (scan_id,))
+            db.executemany("INSERT INTO measurements VALUES (?,?,?)",
+                           [(m["measurement_id"], scan_id, json.dumps(m)) for m in measurements])
+
     def list_measurements(self, scan_id: str) -> list[dict[str, Any]]:
         with self._read() as db:
             rows = db.execute("SELECT body FROM measurements WHERE scan_id=? ORDER BY measurement_id", (scan_id,))
