@@ -14,3 +14,7 @@ DerivedData/
 .env
 .env.*
 *.pem
+
+# Visor web empaquetado en la app iOS: lo genera scripts/build-viewer.sh
+/ScanIt/Sources/ScanIt/Resources/Viewer/*
+!/ScanIt/Sources/ScanIt/Resources/Viewer/README.txt

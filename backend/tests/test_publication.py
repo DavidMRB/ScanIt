@@ -380,6 +380,9 @@ def test_cors_rules_are_read_only_and_never_wildcard():
         "AllowedOrigins": ["https://viewer.example"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["Range"],
         "ExposeHeaders": ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"],
         "MaxAgeSeconds": 600}]
+    # El visor de la app iOS (Task 014) es un origen más; no necesita ningún tratamiento especial.
+    assert cors_rules(("https://viewer.example", "scanit-viewer://app"), 60)[0]["AllowedOrigins"] == [
+        "https://viewer.example", "scanit-viewer://app"]
     for bad, code in (((), "VIEWER_ORIGINS_MISSING"), (("*",), "VIEWER_ORIGINS_TOO_BROAD"),
                       (("https://*.example",), "VIEWER_ORIGINS_TOO_BROAD")):
         with pytest.raises(PublicationError) as exc:

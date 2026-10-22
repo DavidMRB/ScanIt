@@ -101,6 +101,11 @@ struct ResultView: View {
     let flow: ScanProcessingFlow
     let onFinish: () -> Void
 
+    #if os(iOS)
+    @State private var viewerConfiguration: ViewerConfiguration?
+    @State private var viewerError: String?
+    #endif
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -123,15 +128,51 @@ struct ResultView: View {
                 } else {
                     Text("Sin resultado disponible.").foregroundStyle(.secondary)
                 }
-                Text("El modelo 3D se cargará desde Cloudflare R2 con el visor (Tasks 013-014).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                modelSection
                 Button("Nuevo escaneo", action: onFinish)
                     .buttonStyle(.borderedProminent)
             }
             .padding()
         }
+        #if os(iOS)
+        .fullScreenCover(item: $viewerConfiguration) { configuration in
+            ViewerScreen(configuration: configuration) { viewerConfiguration = nil }
+        }
+        #endif
     }
+
+    /// Visor 3D (Task 014): solo si el modelo está publicado en R2. La app no maneja URLs ni
+    /// claves: el visor web pide URLs prefirmadas al backend.
+    @ViewBuilder
+    private var modelSection: some View {
+        if flow.models?.publicationStatus == .published, flow.scanID != nil {
+            #if os(iOS)
+            Button("Ver modelo 3D", action: openViewer)
+                .buttonStyle(.bordered)
+            if let viewerError {
+                Text(viewerError).font(.footnote).foregroundStyle(.red)
+            }
+            #endif
+        } else {
+            Text("El modelo 3D no se puede abrir: todavía no está publicado en el almacenamiento (R2).")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    #if os(iOS)
+    private func openViewer() {
+        viewerError = nil
+        guard let scanID = flow.scanID else { return }
+        do {
+            viewerConfiguration = try ViewerConfiguration(apiBaseURL: try ScanItAPIClient().baseURL, scanID: scanID)
+        } catch ScanItAPIError.missingBaseURL {
+            viewerError = "Falta SCANIT_API_BASE_URL en el Info.plist (dirección del backend)."
+        } catch {
+            viewerError = "No se pudo abrir el visor: \(error)"
+        }
+    }
+    #endif
 
     private static func publicationText(_ status: PublicationStatus) -> String {
         switch status {

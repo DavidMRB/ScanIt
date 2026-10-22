@@ -3,6 +3,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewerError } from './errors.js';
 
 const BACKGROUND = 0x14181f;
+const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_PX = 30;
 
 /** Renderer real; las pruebas inyectan uno falso (no hay WebGL en jsdom). */
 function createWebGLRenderer() {
@@ -40,6 +42,9 @@ export class ModelViewer {
     this.controls.enableDamping = true;
     this.controls.screenSpacePanning = true;   // el pan se mueve en el plano de la pantalla
     this.controls.zoomToCursor = true;
+    // Táctil: un dedo gira; dos dedos hacen zoom (pellizco) y desplazan.
+    this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    this._bindDoubleTap(this.renderer.domElement);
 
     /** @type {THREE.Object3D | null} */
     this.model = null;
@@ -49,6 +54,21 @@ export class ModelViewer {
     this._observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.resize()) : null;
     this._observer?.observe(container);
     this.renderer.setAnimationLoop(() => this.renderFrame());
+  }
+
+  /** Doble toque (dos toques seguidos y cercanos) = reencuadrar el modelo. */
+  _bindDoubleTap(element) {
+    let last = null;
+    element.addEventListener('pointerup', (event) => {
+      if (event.pointerType !== 'touch') return;
+      const now = event.timeStamp;
+      if (last && now - last.time < DOUBLE_TAP_MS && Math.hypot(event.clientX - last.x, event.clientY - last.y) < DOUBLE_TAP_PX) {
+        last = null;
+        this.frame();
+      } else {
+        last = { time: now, x: event.clientX, y: event.clientY };
+      }
+    });
   }
 
   /** Un fotograma: actualiza los controles (amortiguación) y dibuja. */

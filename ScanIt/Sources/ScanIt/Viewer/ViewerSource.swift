@@ -1,9 +1,86 @@
 import Foundation
 
-/// Origen de los artefactos que carga el visor Three.js en `WKWebView`
-/// (Tasks 013/014). Ambas son URLs prefirmadas de Cloudflare R2 (bucket privado) que genera
-/// el backend bajo demanda en `GET /models` y que caducan: no se guardan.
-struct ViewerSource: Sendable {
-    let modelURL: URL
-    let resultURL: URL
+/// Qué muestra el visor Three.js dentro del `WKWebView` (Task 014).
+///
+/// La app NO guarda ni pasa URLs de R2: el visor web (el mismo de la Task 013) pide
+/// `GET /scans/{scan_id}/models` al backend y recibe URLs prefirmadas que caducan.
+/// La app solo le indica con qué backend hablar y qué escaneo abrir, y nunca
+/// tiene claves de R2.
+struct ViewerConfiguration: Sendable, Equatable {
+    /// Backend local (`SCANIT_API_BASE_URL` del Info.plist).
+    let apiBaseURL: URL
+    let scanID: String
+
+    enum ConfigurationError: Error, Sendable, Equatable {
+        case invalidScanID(String)
+        case invalidAPIBaseURL(String)
+    }
+
+    /// Mismo patrón que `Identifier` del backend (`^[A-Za-z0-9_-]{1,64}$`).
+    static func isValidScanID(_ value: String) -> Bool {
+        (1...64).contains(value.count)
+            && value.unicodeScalars.allSatisfy { scalar in
+                scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_")
+            }
+    }
+
+    init(apiBaseURL: URL, scanID: String) throws {
+        guard Self.isValidScanID(scanID) else { throw ConfigurationError.invalidScanID(scanID) }
+        guard let scheme = apiBaseURL.scheme, ["http", "https"].contains(scheme), apiBaseURL.host != nil,
+              apiBaseURL.user == nil, apiBaseURL.password == nil else {
+            throw ConfigurationError.invalidAPIBaseURL(apiBaseURL.absoluteString)
+        }
+        self.apiBaseURL = apiBaseURL
+        self.scanID = scanID
+    }
+
+    /// Origen (`esquema://host[:puerto]`) del backend, para la política de contenido.
+    var apiOrigin: String {
+        var origin = "\(apiBaseURL.scheme ?? "http")://\(apiBaseURL.host ?? "")"
+        if let port = apiBaseURL.port { origin += ":\(port)" }
+        return origin
+    }
+
+    /// Script que se ejecuta al inicio del documento y define `window.__SCANIT_CONFIG__`
+    /// (lo lee `web/src/config.js`). Se serializa como JSON, no se interpola texto.
+    func injectionScript() -> String {
+        let object: [String: Any] = [
+            "apiBaseUrl": apiBaseURL.absoluteString,
+            "scanId": scanID,
+            "embedded": true,
+        ]
+        // JSONSerialization no falla con diccionarios de cadenas y booleanos.
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
+        let json = String(decoding: data, as: UTF8.self)
+        return "window.__SCANIT_CONFIG__ = Object.freeze(\(json));"
+    }
+}
+
+extension ViewerConfiguration: Identifiable {
+    var id: String { scanID }
+}
+
+/// Estado de carga del visor web (los mismos valores que `data-state`).
+enum ViewerLoadState: String, Sendable {
+    case idle, loading, loaded, error
+}
+
+/// Mensajes que el visor web envía al código nativo (`web/src/bridge.js`).
+enum ViewerBridgeMessage: Equatable, Sendable {
+    case ready
+    case state(ViewerLoadState, message: String)
+
+    /// Interpreta `WKScriptMessage.body`; descarta cualquier forma inesperada.
+    static func parse(_ body: Any) -> ViewerBridgeMessage? {
+        guard let dictionary = body as? [String: Any], let type = dictionary["type"] as? String else { return nil }
+        switch type {
+        case "ready":
+            return .ready
+        case "state":
+            guard let raw = dictionary["state"] as? String, let state = ViewerLoadState(rawValue: raw) else { return nil }
+            return .state(state, message: (dictionary["message"] as? String) ?? "")
+        default:
+            return nil
+        }
+    }
 }

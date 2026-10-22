@@ -35,22 +35,27 @@ export function validateScanId(value) {
 
 /**
  * Configuración del visor. La URL del backend NO es un secreto: se fija al
- * construir (`VITE_SCANIT_API_BASE_URL`) y, solo en desarrollo, se puede
- * sobrescribir con `?api=`. El escaneo se indica con `?scan=`.
+ * construir (`VITE_SCANIT_API_BASE_URL`), la inyecta la app iOS en su `WKWebView`
+ * (`window.__SCANIT_CONFIG__`) o, solo en desarrollo, se sobrescribe con `?api=`.
+ * El escaneo se indica con `?scan=` o lo inyecta la app.
+ *
+ * La configuración inyectada tiene prioridad: solo el código nativo puede
+ * escribirla (un enlace no puede), por eso se admite también en producción.
  *
  * Aquí nunca hay credenciales: el navegador solo recibe las URLs prefirmadas
  * que genera el backend.
  *
- * @param {{ search?: string, env?: Record<string, any> }} [input]
- * @returns {{ apiBaseUrl: string | null, scanId: string | null }}
+ * @param {{ search?: string, env?: Record<string, any>, injected?: { apiBaseUrl?: string, scanId?: string, embedded?: boolean } | null }} [input]
+ * @returns {{ apiBaseUrl: string | null, scanId: string | null, embedded: boolean }}
  */
-export function resolveConfig({ search = '', env = {} } = {}) {
+export function resolveConfig({ search = '', env = {}, injected = null } = {}) {
   const params = new URLSearchParams(search);
   const fromQuery = env.DEV ? params.get('api') : null;
-  const raw = fromQuery || env.VITE_SCANIT_API_BASE_URL || '';
-  const scan = params.get('scan');
+  const raw = injected?.apiBaseUrl || fromQuery || env.VITE_SCANIT_API_BASE_URL || '';
+  const scan = injected?.scanId || params.get('scan');
   return {
     apiBaseUrl: raw ? normalizeBaseUrl(raw) : null,
     scanId: scan ? validateScanId(scan) : null,
+    embedded: injected?.embedded === true,
   };
 }

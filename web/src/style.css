@@ -78,7 +78,39 @@ button:hover { border-color: var(--accent); }
 .info dl[data-metric='unscaled'] { --metric: var(--err); }
 .info ul { margin: 16px 0 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
 
+.sheet-toggle { display: none; width: 100%; text-align: left; }
+
+html { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input { -webkit-user-select: text; user-select: text; }
+
+/* Pantallas pequeñas y modo embebido (WKWebView de la app iOS): el panel pasa a ser una hoja
+   plegable sobre la vista 3D, que ocupa toda la pantalla. */
 @media (max-width: 800px) {
-  .layout { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-  .info { border-left: 0; border-top: 1px solid var(--line); max-height: 40vh; }
+  .layout { grid-template-columns: 1fr; position: relative; }
+  .info {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+    max-height: 60%; padding: 0; border-left: 0; border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sheet-toggle { display: block; border: 0; border-radius: 0; padding: 12px 16px; }
+  .sheet-body { display: none; padding: 4px 16px 12px; }
+  .info[data-open='true'] .sheet-body { display: block; }
+  .toolbar { top: 8px; right: 8px; }
 }
+
+.embedded .topbar {
+  position: absolute; z-index: 3; inset: 0 0 auto 0; background: transparent; border: 0; pointer-events: none;
+  padding: calc(env(safe-area-inset-top) + 8px) 12px 8px;
+}
+.embedded .topbar h1, .embedded .topbar form { display: none; }
+.embedded [data-role='status'] { margin-left: 0; background: rgba(20, 24, 31, 0.85); }
+.embedded .layout { grid-template-columns: 1fr; position: relative; }
+.embedded .toolbar { top: calc(env(safe-area-inset-top) + 8px); }
+.embedded .info {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; max-height: 60%;
+  padding: 0 0 env(safe-area-inset-bottom); border-left: 0; border-top: 1px solid var(--line);
+}
+.embedded .sheet-toggle { display: block; border: 0; border-radius: 0; padding: 12px 16px; }
+.embedded .sheet-body { display: none; padding: 4px 16px 12px; }
+.embedded .info[data-open='true'] .sheet-body { display: block; }

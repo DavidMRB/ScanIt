@@ -1,0 +1,1 @@
+default-src 'none'; script-src {{SELF}}; style-src {{SELF}}; img-src {{SELF}} data: blob:; connect-src {{API_ORIGIN}} https://*.r2.cloudflarestorage.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'

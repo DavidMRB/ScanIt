@@ -63,6 +63,17 @@ export SCANIT_VIEWER_ORIGINS=http://127.0.0.1:5173
 uvicorn scanit.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
+## Modo embebido (app iOS, Task 014)
+
+La app iOS carga este mismo visor, empaquetado (`scripts/build-viewer.sh`), en un `WKWebView`
+sobre el esquema `scanit-viewer://app/`. El código nativo inyecta
+`window.__SCANIT_CONFIG__ = {apiBaseUrl, scanId, embedded: true}` (tiene prioridad sobre el resto)
+y recibe los estados de carga por el handler `scanitViewer` (`src/bridge.js`). En modo embebido
+no hay formulario ni título: la vista 3D ocupa toda la pantalla, con una hoja de información
+plegable. Táctil: un dedo gira, pellizco = zoom, dos dedos = pan, doble toque = reencuadrar.
+La política de contenido que aplica la app está en `native/csp.txt`. El origen
+`scanit-viewer://app` debe incluirse en `SCANIT_VIEWER_ORIGINS` y en el CORS del bucket.
+
 ## Limitaciones
 
 - **Visor fuera de la red local.** Las URLs las firma el backend, así que el visor

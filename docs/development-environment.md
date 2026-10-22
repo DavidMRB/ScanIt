@@ -94,3 +94,11 @@ Chromium en WSL2 necesita librerías del sistema (`libnss3`, `libnspr4`, `libaso
 Con `sudo`: `sudo npx playwright install-deps chromium`. Sin `sudo` se extrajeron con
 `apt-get download` + `dpkg -x` a `~/.local/chromelibs` y se exportó `LD_LIBRARY_PATH`
 al ejecutar los E2E. El backend para el visor y su configuración están en `web/README.md`.
+
+## Visor en la app iOS (Task 014)
+
+`scripts/build-viewer.sh` (Node >= 22.22) construye `web/` y copia el resultado a
+`ScanIt/Sources/ScanIt/Resources/Viewer/`, que `Package.swift` declara como recurso; hay que
+ejecutarlo antes de `xtool dev build`. Para que el visor de la app pueda consultar el backend y R2,
+añade `scanit-viewer://app` a `SCANIT_VIEWER_ORIGINS` (y aplica `python -m scanit.publication cors`).
+Sin verificar en iPhone.

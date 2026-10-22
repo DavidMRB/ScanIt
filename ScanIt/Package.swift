@@ -18,7 +18,9 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "ScanIt"
+            name: "ScanIt",
+            // Visor Three.js empaquetado (Task 014): lo genera scripts/build-viewer.sh.
+            resources: [.copy("Resources/Viewer")]
         ),
     ]
 )

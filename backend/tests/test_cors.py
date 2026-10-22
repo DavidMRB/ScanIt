@@ -52,3 +52,12 @@ def test_without_viewer_origins_cors_is_off(tmp_path):
 def test_wildcard_origins_are_rejected(tmp_path):
     with pytest.raises(ValueError):
         client(tmp_path, origins=("*",))
+
+
+def test_the_ios_app_viewer_origin_is_accepted(tmp_path):
+    """La app iOS sirve el visor en `scanit-viewer://app` (Task 014): ese origen se configura igual que los demás."""
+    origin = "scanit-viewer://app"
+    c = client(tmp_path, origins=(origin,))
+    r = c.get("/scans/nope/models", headers={"Origin": origin})
+    assert r.headers["access-control-allow-origin"] == origin
+    assert "access-control-allow-origin" not in c.get("/scans/nope/models", headers={"Origin": VIEWER}).headers

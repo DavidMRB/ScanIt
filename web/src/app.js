@@ -22,9 +22,11 @@ export class ViewerApp {
    * @param {typeof fetch} [options.fetchImpl]
    * @param {(stage: HTMLElement) => { setModel(o: any): void, frame(): void, dispose(): void, stats: any }} [options.createViewer]
    * @param {() => number} [options.now]
+   * @param {(state: string, message: string) => void} [options.onState]  notificación de cambios de estado (puente nativo)
    */
-  constructor({ root, config, fetchImpl = (...args) => globalThis.fetch(...args), createViewer = (stage) => new ModelViewer(stage), now = () => Date.now() }) {
+  constructor({ root, config, onState = () => {}, fetchImpl = (...args) => globalThis.fetch(...args), createViewer = (stage) => new ModelViewer(stage), now = () => Date.now() }) {
     this.config = config;
+    this.onState = onState;
     this.fetchImpl = fetchImpl;
     this.now = now;
     this.state = 'idle';
@@ -32,11 +34,12 @@ export class ViewerApp {
     this._abort = null;
     /** @type {ArtifactSession | null} */
     this.session = null;
-    this._build(root);
+    this._build(root, config.embedded === true);
     this.viewer = createViewer(this.stage);
   }
 
-  _build(root) {
+  _build(root, embedded) {
+    root.classList.toggle('embedded', embedded);
     root.innerHTML = `
       <header class="topbar">
         <h1>ScanIt · Visor 3D</h1>
@@ -54,9 +57,12 @@ export class ViewerApp {
             <button type="button" data-role="reload">Recargar</button>
           </div>
         </section>
-        <aside class="info" aria-label="Información del modelo">
-          <dl data-role="info"></dl>
-          <ul data-role="notes"></ul>
+        <aside class="info" aria-label="Información del modelo" data-role="sheet">
+          <button type="button" class="sheet-toggle" data-role="sheet-toggle" aria-expanded="false">Información del modelo</button>
+          <div class="sheet-body">
+            <dl data-role="info"></dl>
+            <ul data-role="notes"></ul>
+          </div>
         </aside>
       </main>`;
     const q = (role) => /** @type {HTMLElement} */ (root.querySelector(`[data-role="${role}"]`));
@@ -71,6 +77,14 @@ export class ViewerApp {
       this.load(this.input.value.trim());
     });
     q('frame').addEventListener('click', () => this.viewer.frame());
+    const sheet = q('sheet');
+    const toggle = q('sheet-toggle');
+    // En pantallas pequeñas el panel es una hoja plegable; `aria-expanded` refleja su estado.
+    toggle.addEventListener('click', () => {
+      const open = sheet.dataset.open !== 'true';
+      sheet.dataset.open = String(open);
+      toggle.setAttribute('aria-expanded', String(open));
+    });
     this.reloadButton.addEventListener('click', () => this.load(this.input.value.trim()));
     this._setState('idle', 'Indica el identificador de un escaneo publicado.');
   }
@@ -82,6 +96,7 @@ export class ViewerApp {
     this.statusEl.dataset.state = state;
     this.statusEl.textContent = text;
     this.statusEl.setAttribute('role', state === 'error' ? 'alert' : 'status');
+    this.onState(state, text);
   }
 
   /** Muestra un error de configuración u otro fallo previo a la carga. @param {string} message */
