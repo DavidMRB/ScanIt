@@ -157,7 +157,7 @@ struct ViewerWebView: UIViewRepresentable {
 
         /// Solo se permite navegar dentro del visor; enlaces u otras URLs se cancelan.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
             let url = navigationAction.request.url
             let allowed = url?.scheme == ViewerAssets.scheme && url?.host == ViewerAssets.host
             decisionHandler(allowed ? .allow : .cancel)
