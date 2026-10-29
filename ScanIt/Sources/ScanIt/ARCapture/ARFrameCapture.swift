@@ -178,8 +178,10 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
                 throw CaptureError.storageUnavailable("sRGB no disponible")
             }
             let options = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: config.jpegQuality]
-            let data = try ciContext.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer),
-                                                        colorSpace: colorSpace, options: options)
+            guard let data = ciContext.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer),
+                                                          colorSpace: colorSpace, options: options) else {
+                throw CaptureError.storageUnavailable("No se pudo codificar el JPEG")
+            }
             try data.write(to: url)
             store.add(CandidateFrame(metadata: metadata, imageURL: url, quality: quality, zone: zone))
         } catch {
