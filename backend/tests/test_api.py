@@ -238,3 +238,15 @@ def test_openapi_is_served(client):
 ])
 def test_derive_metric_status(source, status, expected):
     assert derive_metric_status(source, status) == expected
+
+
+def test_health_confirms_the_api_is_up(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok", "service": "scanit-api", "version": "0.1.0"}
+
+
+def test_health_fails_explicitly_when_the_database_is_unreachable(client, settings):
+    client.app.state.store.db_path = settings.data_dir / "no-such-dir" / "x.sqlite3"
+    r = client.get("/health")
+    assert r.status_code == 500 and r.json()["error_code"] == "INTERNAL_ERROR"

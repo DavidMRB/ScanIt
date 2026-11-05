@@ -6,7 +6,7 @@ struct APIErrorBody: Decodable, Sendable, Equatable {
     let message: String
 }
 
-/// Errores explÃ­citos; no hay fallbacks silenciosos.
+/// Errores explícitos; no hay fallbacks silenciosos.
 enum ScanItAPIError: Error, Sendable {
     case missingBaseURL
     case invalidBaseURL(String)
@@ -30,10 +30,10 @@ struct ScanItAPIClient: Sendable {
         baseURL = url
     }
 
-    /// Lee la URL base del Info.plist; falla de forma explícita si no existe.
-    init(bundle: Bundle = .main) throws {
-        guard let value = bundle.object(forInfoDictionaryKey: "SCANIT_API_BASE_URL") as? String,
-              !value.isEmpty else {
+    /// Lee la URL base: la que el usuario guardó en la app (`ServerSettings`) y, si no hay,
+    /// la del Info.plist. Falla de forma explícita si no existe ninguna.
+    init(bundle: Bundle = .main, defaults: UserDefaults = .standard) throws {
+        guard let value = ServerSettings.effectiveValue(defaults: defaults, bundle: bundle) else {
             throw ScanItAPIError.missingBaseURL
         }
         try self.init(baseURLString: value)

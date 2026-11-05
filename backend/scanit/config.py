@@ -27,6 +27,16 @@ class Settings:
     min_marker_separation_m: float = 0.30
     max_marker_separation_m: float = 5.0
 
+    # Hoja imprimible de la ScanIt Calibration Board (GET /calibration-board/sheet.pdf). La
+    # board debe coincidir con `CalibrationBoardDefinition.scanItV1` de la app iOS. El lado por
+    # defecto coincide con el valor inicial de la app; papel por defecto: carta.
+    calibration_board_id: str = "scanit-v1"
+    calibration_board_dictionary: str = "DICT_4X4_50"
+    calibration_board_marker_ids: tuple[int, ...] = (0, 1)
+    sheet_default_marker_side_m: float = 0.10
+    sheet_default_paper: str = "letter"          # "letter" | "a4"
+    sheet_margin_m: float = 0.010                # margen de página (la mayoría de impresoras imprime a 5-6 mm)
+
     # Comprobación previa de la referencia (Task 006b). Criterios provisionales de
     # consistencia: no son umbrales de cobertura ni de precisión final, que se
     # validarán empíricamente (Tasks 010/017).
@@ -127,7 +137,8 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        """`SCANIT_DATA_DIR` cambia el directorio de datos. El host/puerto se
+        """`SCANIT_DATA_DIR` cambia el directorio de datos. `SCANIT_MVS_ENABLED`
+        (`true`/`false`) activa o desactiva el MVS de COLMAP. El host/puerto se
         fijan al lanzar uvicorn; nunca se expone a Internet. La configuración de
         R2 se lee de variables de entorno (ver los campos `r2_*`)."""
         overrides: dict[str, object] = {}
@@ -138,6 +149,11 @@ class Settings:
                                      ("r2_secret_access_key", "SCANIT_R2_SECRET_ACCESS_KEY")):
             if value := os.environ.get(variable, "").strip():
                 overrides[field_name] = value
+        if mvs := os.environ.get("SCANIT_MVS_ENABLED", "").strip():
+            flags = {"true": True, "1": True, "false": False, "0": False}
+            if mvs.lower() not in flags:
+                raise ValueError(f"SCANIT_MVS_ENABLED debe ser true o false (recibido: {mvs!r}).")
+            overrides["mvs_enabled"] = flags[mvs.lower()]
         if ttl := os.environ.get("SCANIT_PRESIGNED_URL_TTL_SECONDS", "").strip():
             overrides["presigned_url_ttl_seconds"] = int(ttl)
         origins = tuple(o.strip().rstrip("/") for o in os.environ.get("SCANIT_VIEWER_ORIGINS", "").split(",")

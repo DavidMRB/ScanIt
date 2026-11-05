@@ -17,8 +17,11 @@ struct ReviewView: View {
                 Text("Revisión").font(.title2)
                 Text("Frames aceptados: \(frames.count) · \(Self.sizeText(frames))")
                 ForEach(zoneSummary, id: \.zone) { entry in
-                    Text("\(entry.zone): \(entry.count)").font(.footnote.monospaced())
+                    Text("\(CaptureZone.displayName(entry.zone)): \(entry.count)").font(.footnote.monospaced())
                 }
+                Text("Los sectores indican hacia dónde apuntaba el iPhone (porciones de 360°), no paredes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 referenceNotice
                 thumbnails
                 Button("Subir y procesar", action: onConfirm)

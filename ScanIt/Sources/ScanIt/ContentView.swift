@@ -11,22 +11,31 @@ struct ContentView: View {
         Group {
             switch session.phase {
             case .start:
-                VStack(spacing: 16) {
-                    Text("ScanIt").font(.largeTitle)
-                    Button("Nuevo escaneo") { session.advance() }
-                        .buttonStyle(.borderedProminent)
+                ScrollView {
+                    VStack(spacing: 24) {
+                        Text("ScanIt").font(.largeTitle)
+                        Button("Nuevo escaneo") { session.advance() }
+                            .buttonStyle(.borderedProminent)
+                        Divider()
+                        ServerSettingsView()
+                    }
+                    .padding()
                 }
-                .padding()
             case .metricReference:
                 MetricReferenceView(reference: session.metricReference) { session.advance() }
             case .guidedCapture:
-                VStack(spacing: 16) {
-                    ReferenceCaptureNotice(decision: session.metricReference.decision)
-                    #if os(iOS)
-                    captureGuidedPanel
-                    #endif
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Con referencia, las etapas (marcadores → habitación) las muestra el panel.
+                        if session.metricReference.decision != .useReference {
+                            ReferenceCaptureNotice(decision: session.metricReference.decision)
+                        }
+                        #if os(iOS)
+                        captureGuidedPanel
+                        #endif
+                    }
+                    .padding()
                 }
-                .padding()
             case .review:
                 #if os(iOS)
                 ReviewView(frames: capture.acceptedFrames, decision: session.metricReference.decision,
@@ -81,17 +90,30 @@ struct ContentView: View {
 
     #if os(iOS)
     /// Captura guiada (Task 005). "Revisar y enviar" pasa a la revisión (006d)
-    /// solo con la cobertura heurística suficiente.
+    /// solo con la cobertura heurística suficiente. Con "Usar referencia" hay dos
+    /// etapas en la misma `ARSession`: marcadores ArUco y después la habitación.
     private var captureGuidedPanel: some View {
         let g = capture.guidance.snapshot
+        let usesReference = session.metricReference.decision == .useReference
+        // Antes de iniciar, el snapshot aún no refleja la etapa inicial.
+        let inReferenceStage = usesReference && (capture.isRunning || g.acceptedCount > 0 ? g.stage == .reference : true)
         return VStack(spacing: 8) {
+            if usesReference {
+                if inReferenceStage {
+                    ReferenceStageHeader(snapshot: g)
+                } else {
+                    RoomStageHeader()
+                }
+            }
             ARPreviewView(session: capture.session)
                 .frame(height: 320)
             Text(instructionText(g.instruction, canFinish: g.canFinish))
                 .font(.headline)
             Text("aceptados: \(g.acceptedCount) · rechazados: \(g.rejectedCount) · en cola descartados: \(capture.droppedFrameCount)")
-            Text("zona: \(g.currentZone) · tracking: \(capture.trackingState)")
-            Text("paredes: \(g.wallSectorCounts.map(String.init).joined(separator: " ")) · suelo: \(g.floorCount) · techo: \(g.ceilingCount)")
+            Text("zona: \(CaptureZone.displayName(g.currentZone)) · tracking: \(capture.trackingState)")
+            if !inReferenceStage {
+                sectorCoverage(g)
+            }
             if let error = capture.lastError {
                 Text("error: \(String(describing: error))").foregroundStyle(.red)
             }
@@ -99,21 +121,48 @@ struct ContentView: View {
                 Text("Captura insuficiente: \(g.insufficiencies.count) requisitos pendientes")
                     .foregroundStyle(.orange)
             }
-            Button(capture.isRunning ? "Terminar captura" : "Iniciar captura") {
-                if capture.isRunning {
-                    capture.stop()
-                } else {
-                    capture.requiresHeight = session.requiresHeight
-                    Task { try? await capture.start() }
-                }
+            if capture.isRunning && inReferenceStage {
+                Button("Continuar con la habitación") { capture.beginRoomStage() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!g.canContinueToRoom)
             }
-            .buttonStyle(.borderedProminent)
+            // En la etapa de marcadores la acción principal es "Continuar con la habitación".
+            if capture.isRunning && inReferenceStage {
+                startStopButton(usesReference: usesReference).buttonStyle(.bordered)
+            } else {
+                startStopButton(usesReference: usesReference).buttonStyle(.borderedProminent)
+            }
             if !capture.isRunning && g.canFinish {
                 Button("Revisar y enviar") { session.advance() }
                     .buttonStyle(.bordered)
             }
         }
         .font(.footnote.monospaced())
+    }
+
+    private func startStopButton(usesReference: Bool) -> some View {
+        Button(capture.isRunning ? "Terminar captura" : "Iniciar captura") {
+            if capture.isRunning {
+                capture.stop()
+            } else {
+                capture.requiresHeight = session.requiresHeight
+                capture.startsWithReference = usesReference
+                Task { try? await capture.start() }
+            }
+        }
+    }
+
+    /// Cobertura por sectores de orientación (no son paredes: el iPhone no las detecta).
+    private func sectorCoverage(_ g: GuidanceSnapshot) -> some View {
+        let degrees = g.wallSectorCounts.isEmpty ? 0 : 360 / g.wallSectorCounts.count
+        let sectors = g.wallSectorCounts.enumerated().map { "\($0.offset + 1):\($0.element)" }.joined(separator: " ")
+        return VStack(spacing: 2) {
+            Text("sectores (\(degrees)° c/u): \(sectors)")
+            Text("suelo: \(g.floorCount) · techo: \(g.ceilingCount)")
+            Text("Los sectores son direcciones hacia donde apunta el iPhone, no paredes.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func instructionText(_ instruction: GuidanceInstruction?, canFinish: Bool) -> String {
@@ -126,6 +175,8 @@ struct ContentView: View {
         case .coverFloor: return "Cubre el suelo"
         case .coverCeiling: return "Cubre el techo"
         case .revisitUncoveredZone: return "Vuelve a una zona con poca cobertura"
+        case .captureReferenceMarkers: return "Enfoca los marcadores 0 y 1 desde varios ángulos"
+        case .continueToRoom: return "Marcadores capturados: continúa con la habitación"
         case nil: return "Pulsa iniciar y recorre la habitación"
         }
     }

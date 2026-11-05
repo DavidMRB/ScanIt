@@ -1,5 +1,6 @@
 import { ArtifactSession } from './artifactSession.js';
 import { downloadArtifact } from './assetLoader.js';
+import { CalibrationSheetPanel } from './calibrationSheet.js';
 import { validateScanId } from './config.js';
 import { ViewerError } from './errors.js';
 import { parseGlb } from './glb.js';
@@ -39,6 +40,11 @@ export class ViewerApp {
     this.viewer = createViewer(this.stage);
     // Navegación y mediciones (Task 015): solo si el visor las soporta (el ModelViewer real sí).
     this.navigation = typeof this.viewer.setMode === 'function' ? new NavigationPanel({ root, stage: this.stage, viewer: this.viewer }) : null;
+    // Hoja imprimible ArUco: solo en el navegador (en la app iOS se pide desde la pantalla nativa).
+    const sheetSection = /** @type {HTMLElement} */ (root.querySelector('[data-role="aruco-sheet"]'));
+    this.calibrationSheet = config.embedded !== true && config.apiBaseUrl
+      ? new CalibrationSheetPanel({ section: sheetSection, apiBaseUrl: config.apiBaseUrl, fetchImpl: this.fetchImpl })
+      : null;
   }
 
   _build(root, embedded) {
@@ -81,6 +87,17 @@ export class ViewerApp {
               <h2>Mediciones</h2>
               <label class="check"><input type="checkbox" data-role="measurements-visible" checked> Mostrar en el modelo</label>
               <ul data-role="measurement-list"></ul>
+            </section>
+            <section class="aruco-sheet" data-role="aruco-sheet" hidden>
+              <h2>Hoja de marcadores ArUco</h2>
+              <p class="hint">Marcadores 0 y 1 (DICT_4X4_50) para la referencia métrica. Un marcador por página, a tamaño real.</p>
+              <form data-role="aruco-form" autocomplete="off">
+                <label>Lado (cm) <input data-role="aruco-side" name="side" inputmode="decimal" value="10"></label>
+                <label>Papel <select data-role="aruco-paper" name="paper"><option value="letter" selected>Carta</option><option value="a4">A4</option></select></label>
+                <button type="submit" data-role="aruco-generate">Generar PDF</button>
+              </form>
+              <div data-role="aruco-status" class="aruco-status" role="status" aria-live="polite"></div>
+              <a data-role="aruco-link" hidden>Descargar hoja (PDF)</a>
             </section>
           </div>
         </aside>
@@ -214,6 +231,7 @@ export class ViewerApp {
   dispose() {
     this._abort?.abort();
     this.navigation?.dispose();
+    this.calibrationSheet?.dispose();
     this.viewer.dispose();
   }
 }

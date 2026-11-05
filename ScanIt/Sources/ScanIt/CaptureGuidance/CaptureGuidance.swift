@@ -11,6 +11,10 @@ enum GuidanceInstruction: String, Sendable {
     case coverFloor
     case coverCeiling
     case revisitUncoveredZone
+    /// Etapa de referencia: enfocar los marcadores ArUco desde varios ángulos.
+    case captureReferenceMarkers
+    /// Etapa de referencia con frames suficientes: pasar al recorrido de la habitación.
+    case continueToRoom
 }
 
 @MainActor

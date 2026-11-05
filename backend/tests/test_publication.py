@@ -375,6 +375,18 @@ def test_settings_from_environment(monkeypatch, tmp_path):
     assert loaded.presigned_url_ttl_seconds == 600 and loaded.data_dir == tmp_path
 
 
+def test_mvs_enabled_from_environment(monkeypatch):
+    monkeypatch.delenv("SCANIT_MVS_ENABLED", raising=False)
+    assert Settings.from_env().mvs_enabled is True
+    monkeypatch.setenv("SCANIT_MVS_ENABLED", "false")
+    assert Settings.from_env().mvs_enabled is False
+    monkeypatch.setenv("SCANIT_MVS_ENABLED", "TRUE")
+    assert Settings.from_env().mvs_enabled is True
+    monkeypatch.setenv("SCANIT_MVS_ENABLED", "quiza")
+    with pytest.raises(ValueError, match="SCANIT_MVS_ENABLED"):
+        Settings.from_env()
+
+
 def test_cors_rules_are_read_only_and_never_wildcard():
     assert cors_rules(("https://viewer.example",), 600) == [{
         "AllowedOrigins": ["https://viewer.example"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["Range"],

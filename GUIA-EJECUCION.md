@@ -1,0 +1,283 @@
+# ScanIt — guía para poner todo a funcionar
+
+Guía práctica del día a día: qué comandos ejecutar, **dónde** ejecutarlos y en qué orden.
+Para el detalle técnico y las decisiones, ver `docs/development-environment.md`.
+
+> El backend no tiene autenticación. Úsalo solo en tu red local (privada) y nunca lo
+> expongas a Internet.
+
+## 0. Dónde se ejecuta cada cosa
+
+| Etiqueta | Dónde |
+|---|---|
+| **[PS-Admin]** | PowerShell de Windows abierto con "Ejecutar como administrador" |
+| **[PS]** | PowerShell de Windows normal |
+| **[WSL]** | Terminal de Ubuntu (WSL2). El proyecto está en `~/ScanIt` |
+| **[iPhone]** | En el teléfono |
+
+Resumen de procesos que deben estar corriendo para trabajar:
+
+| Proceso | Terminal | Comando |
+|---|---|---|
+| Backend (API + worker) | [WSL] 1 | `SCANIT_HOST=0.0.0.0 scripts/run-backend.sh` |
+| Front web (visor) | [WSL] 2 | `cd web && npm run dev` |
+
+---
+
+## 1. Configuración de red de WSL (modo `mirrored`)
+
+**No hay que repetirla cada vez.** El modo `mirrored` queda guardado en
+`C:\Users\David\.wslconfig` y las reglas de firewall quedan creadas. Solo se hace:
+
+- la primera vez;
+- si cambias de red y la nueva está marcada como **Pública** (ver sección 5);
+- si borraste `.wslconfig` o las reglas del firewall.
+
+**[PS-Admin]**
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+cd \\wsl.localhost\Ubuntu\home\david\ScanIt\scripts\windows
+.\expose-backend-lan.ps1 -SetPrivate
+wsl --shutdown
+```
+
+- `Set-ExecutionPolicy ... -Scope Process` solo vale para esa ventana; hace falta porque
+  el script está en una ruta de red (`\\wsl.localhost`) y Windows pide firma.
+- `-SetPrivate` cambia a "Privada" las redes conectadas que estén como "Pública". Con red
+  Pública la regla del firewall no se aplica y el iPhone no conecta.
+- `wsl --shutdown` es obligatorio para que el modo `mirrored` se aplique. Cierra todas las
+  ventanas de WSL.
+- Después, abre una terminal WSL nueva.
+- Si el script muestra `New-NetFirewallHyperVRule ... No se puede crear un archivo que ya
+  existe`, la regla de Hyper-V ya existía: no es un fallo real.
+
+Para deshacerlo todo (volver a NAT y borrar las reglas): `.\expose-backend-lan.ps1 -Remove`
+y luego `wsl --shutdown`.
+
+Comprobar que `mirrored` está activo, en [WSL]:
+
+```bash
+ip -4 -br addr
+```
+
+`eth0` debe tener la misma IP que tu PC en la red (p. ej. `192.168.1.15`). Si ves una IP
+tipo `172.x.x.x`, sigue en modo NAT.
+
+---
+
+## 2. Iniciar el backend
+
+**[WSL]**, en una terminal nueva (para que cargue `~/.bashrc` con las variables de R2):
+
+```bash
+cd ~/ScanIt
+SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
+```
+
+- Arranca la API (`uvicorn`) y el worker (COLMAP) como procesos separados. Déjala abierta;
+  con `Ctrl+C` se detiene todo.
+- Variables opcionales: `SCANIT_PORT` (por defecto `8000`). Sin `SCANIT_HOST` escucha solo
+  en `127.0.0.1` y el iPhone no podrá conectar.
+- Las credenciales de R2 se cargan desde `~/.config/scanit/r2.env` (lo hace `~/.bashrc`).
+  No están en el repositorio. Comprobar: `env | grep SCANIT_R2`. Si salen vacías, abre una
+  terminal nueva o ejecuta `source ~/.bashrc`. Sin R2 los escaneos quedan `NOT_PUBLISHED`.
+- Si falta el permiso de ejecución: `chmod +x scripts/run-backend.sh`.
+
+**Sin CUDA (tu caso actual):** tu COLMAP no tiene CUDA y el MVS falla con
+`MVS_CUDA_UNAVAILABLE`. Arranca el backend con el MVS desactivado:
+
+```bash
+SCANIT_MVS_ENABLED=false SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
+```
+
+El job termina con la nube dispersa del SfM y el resultado trae la advertencia
+`DENSE_CLOUD_NOT_AVAILABLE`. Cuando tengas una build de COLMAP con CUDA, quita la variable.
+
+Comprobar que responde:
+
+- Desde el PC (**navegador de Windows**): `http://127.0.0.1:8000/health` →
+  `{"status":"ok","service":"scanit-api",...}`
+- Desde el iPhone (Safari, **con el Wi‑Fi conectado a la misma red**):
+  `http://<IP del PC>:8000/docs`
+
+> Desde el propio PC, la IP de la red (`192.168.1.x`) puede no cargar en modo `mirrored`.
+> Es normal: para probar en el PC usa `127.0.0.1`; la IP de la red es para el iPhone.
+
+### CORS de R2 (una vez, o si cambias de origen)
+
+Para que el visor consulte el bucket. **[WSL]**:
+
+```bash
+cd ~/ScanIt/backend
+source .venv/bin/activate
+python -m scanit.publication cors
+```
+
+`SCANIT_VIEWER_ORIGINS` ya incluye `http://127.0.0.1:5173` y `scanit-viewer://app`
+(definido en `~/.config/scanit/r2.env`).
+
+---
+
+## 3. Iniciar el front web
+
+**[WSL]**, en otra terminal:
+
+```bash
+cd ~/ScanIt/web
+npm run dev
+```
+
+Abre `http://127.0.0.1:5173` en el navegador de Windows. `web/.env.local` apunta al
+backend en `http://127.0.0.1:8000`, así que el backend debe estar corriendo en el mismo PC.
+
+Otros comandos del front:
+
+```bash
+npm test          # pruebas unitarias (Vitest)
+npm run build     # compilación de producción
+```
+
+Panel de la web: "Hoja de marcadores ArUco" para descargar el PDF imprimible.
+
+---
+
+## 4. Compilar la app iOS y generar el `.ipa`
+
+**[WSL]**, siempre con el backend ya probado:
+
+```bash
+cd ~/ScanIt
+
+# 1) Solo si cambiaste algo en web/ (el visor va dentro de la app):
+scripts/build-viewer.sh          # requiere Node >= 22.22
+
+# 2) Compilar la app:
+cd ScanIt
+xtool dev build --ipa            # genera ScanIt/xtool/ScanIt.ipa
+xtool dev build --ipa --sign     # igual, pero firmado (requiere tu cuenta de Apple en xtool)
+```
+
+- `xtool dev build` **sin** `--ipa` solo genera `ScanIt/xtool/ScanIt.app`. Con `--ipa` genera
+  el `.ipa`. Otras opciones: `-s/--sign` (firma) y `-c release` (compilación release).
+- Sin `--sign` el `.ipa` queda sin firmar: fírmalo con la herramienta con la que lo instales.
+- Comprueba la fecha de `ScanIt/xtool/ScanIt.ipa` (`ls -l`): un `.ipa` antiguo no incluye
+  los cambios nuevos.
+- `xtool dev` (sin `build`) compila, firma, instala y ejecuta en el iPhone conectado por cable;
+  no necesita el `.ipa`.
+- La configuración de xtool está en `ScanIt/xtool.yml` (`bundleID: com.scanit.app`).
+- Instalar el `.ipa` en el iPhone depende de tu flujo habitual (xtool, Sideloadly,
+  AltStore…). Con certificado gratuito la app caduca a los 7 días y hay que volver a
+  firmarla.
+
+### Dirección del backend dentro de la app
+
+La app **no** necesita recompilarse cuando cambia la IP:
+
+1. Pantalla de inicio → sección **"Servidor (backend)"**.
+2. Escribe `<IP del PC>:8000` (p. ej. `192.168.1.15:8000`).
+3. **Probar conexión** → debe decir "Conexión correcta…".
+4. **Guardar**. Se guarda en el iPhone y la usan la subida, el visor 3D y la descarga del
+   PDF. **Restaurar** vuelve al valor de `ScanIt/Info.plist` (`SCANIT_API_BASE_URL`,
+   actualmente `http://192.168.1.15:8000`).
+
+La primera vez, iOS pide el permiso de **red local**: acéptalo (Ajustes → ScanIt).
+
+---
+
+## 5. IPs y cambios de red
+
+El iPhone necesita la IP del adaptador del PC **que esté conectado**.
+
+| Adaptador del PC | IP actual |
+|---|---|
+| Ethernet | `192.168.1.15` |
+| Wi‑Fi | `192.168.1.5` |
+
+Para ver las IPs actuales, **[PS]**:
+
+```powershell
+ipconfig
+```
+
+Usa la del adaptador conectado (`Adaptador de Ethernet` o `Adaptador de LAN inalámbrica
+Wi-Fi`). **Ignora** `vEthernet (WSL…)` y `172.x.x.x`.
+
+Si cambias de red (otra casa, otro router, pasas de Ethernet a Wi‑Fi):
+
+1. Comprueba que PC e iPhone estén en la **misma red** (mismo router, mismo rango
+   `192.168.x.x`). No sirven los datos móviles, la red de invitados ni el aislamiento de
+   clientes (AP isolation).
+2. Mira la nueva IP del PC con `ipconfig`.
+3. Si Windows marcó la red nueva como **Pública**, ejecuta de nuevo la sección 1
+   (`-SetPrivate`). Si ya está en Privada no hace falta.
+4. Reinicia el backend con `SCANIT_HOST=0.0.0.0 scripts/run-backend.sh`.
+5. En la app: "Servidor (backend)" → escribe la IP nueva → **Probar conexión** →
+   **Guardar**.
+
+Consejo: reserva la IP del PC en el router (reserva DHCP) para que no cambie.
+
+`localhost` / `127.0.0.1` **nunca** sirve desde el iPhone: apunta al propio teléfono.
+
+---
+
+## 6. Orden recomendado para una sesión de escaneo
+
+1. [PC] Conecta el PC a la red; comprueba que está en **Privada**.
+2. [WSL] Terminal nueva → `SCANIT_HOST=0.0.0.0 scripts/run-backend.sh`.
+3. [WSL] (opcional) otra terminal → `cd web && npm run dev`.
+4. [iPhone] Conecta el Wi‑Fi a la misma red. En Safari abre `http://<IP>:8000/docs`.
+5. [iPhone] App → "Servidor (backend)" → **Probar conexión**.
+6. [iPhone] "Nuevo escaneo" → "Descargar hoja (PDF)" (si aún no la imprimiste; imprime al
+   **100 %**, sin "ajustar a página") → "Usar referencia".
+7. [iPhone] Paso 1: captura los marcadores 0 y 1 → "Continuar con la habitación" →
+   Paso 2: recorre la habitación → "Revisar y enviar".
+8. Espera el procesamiento; abre "Ver modelo 3D" (requiere R2 configurado).
+
+La hoja ArUco también se genera por línea de comandos, **[WSL]**:
+
+```bash
+cd ~/ScanIt/backend && source .venv/bin/activate
+python -m scanit.aruco_sheet --marker-side-cm 10 --paper letter -o /tmp/hoja.pdf
+```
+
+---
+
+## 7. Pruebas (opcional)
+
+**[WSL]**
+
+```bash
+cd ~/ScanIt/backend && source .venv/bin/activate && python -m pytest -q
+cd ~/ScanIt/web && npm test
+```
+
+`test_no_secrets_in_the_repository` falla mientras exista `web/.env.local` (fallo
+conocido, no relacionado con el código).
+
+---
+
+## 8. Problemas frecuentes
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| Safari del iPhone se queda cargando | iPhone sin Wi‑Fi o en otra red | Conectar al Wi‑Fi de la misma red (secc. 5) |
+| Safari no carga y el iPhone sí está en la red | Red del PC en **Pública**, o `wsl --shutdown` sin hacer | Secc. 1 |
+| `Permission denied` al ejecutar `run-backend.sh` | Falta permiso de ejecución | `chmod +x scripts/run-backend.sh` |
+| Script `.ps1` "no está firmado digitalmente" | Política de ejecución | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` |
+| "Probar conexión" falla pero Safari sí carga | Permiso de red local de iOS | Ajustes → ScanIt → Red local |
+| "responde, pero no es el backend de ScanIt" | IP o puerto equivocado | Revisar la IP con `ipconfig` y el puerto `8000` |
+| Escaneos `NOT_PUBLISHED` | Variables R2 sin cargar | Terminal WSL nueva; `env | grep SCANIT_R2` |
+| La IP en la app dejó de funcionar | Cambió la IP del PC o de red | Secc. 5 |
+
+---
+
+## 9. Qué no está verificado
+
+- Captura, etapa de referencia, descarga/AirPrint del PDF y "Probar conexión" en el
+  iPhone: probar y confirmar.
+- La impresión real de la hoja al 100 % (mide el lado y la regla de 10 cm).
+- Publicación contra Cloudflare R2 real y el visor 3D dentro de la app.
+- La instalación del `.ipa` en el dispositivo depende de tu entorno de firma.
+- Los umbrales de la etapa de referencia (`minReferenceFrames = 12`,
+  `maxReferenceFrames = 40`) son provisionales.

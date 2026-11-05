@@ -11,6 +11,7 @@ enum RejectionReason: String, Codable, Sendable {
     case overexposed
     case insufficientSeparation = "insufficient_separation"
     case redundantZone = "redundant_zone"
+    case referenceLimitReached = "reference_limit_reached"
     case acceptedLimitReached = "accepted_limit_reached"
 
     var isTooFast: Bool {
@@ -23,8 +24,44 @@ enum SelectionDecision: Sendable {
     case rejected(RejectionReason, zone: String)
 }
 
+/// Etapa del recorrido. Con "Usar referencia", la captura empieza por los
+/// marcadores ArUco y sigue con la habitación en la misma `ARSession` (la
+/// referencia debe estar en el mismo escaneo, MVP-SCOPE §6). Sin referencia
+/// solo existe `room`.
+enum CaptureStage: String, Codable, Sendable {
+    case reference
+    case room
+}
+
+/// Zonas de captura (spec 02) que se envían al backend en `zone`.
+enum CaptureZone {
+    /// Frames de la etapa de referencia (marcadores ArUco).
+    static let reference = "reference"
+    static let floor = "floor"
+    static let ceiling = "ceiling"
+    static let wallPrefix = "wall_"
+
+    /// Texto para la interfaz. `wall_N` es un **sector de orientación** (hacia dónde
+    /// apunta el iPhone, en porciones iguales de 360°), no una pared detectada.
+    static func displayName(_ zone: String) -> String {
+        switch zone {
+        case reference: return "marcadores"
+        case floor: return "suelo"
+        case ceiling: return "techo"
+        case "": return "—"
+        default:
+            if zone.hasPrefix(wallPrefix), let index = Int(zone.dropFirst(wallPrefix.count)) {
+                return "sector \(index + 1)"
+            }
+            return zone
+        }
+    }
+}
+
 /// Motivos por los que aún no se puede finalizar el escaneo.
 enum InsufficiencyReason: Hashable, Codable, Sendable {
+    /// La captura sigue en la etapa de marcadores; falta el recorrido de la habitación.
+    case referenceStageActive
     case tooFewFrames
     case wallSectorUncovered(Int)
     case floorUncovered
@@ -42,6 +79,13 @@ struct GuidanceSnapshot: Sendable {
     var floorCount = 0
     var ceilingCount = 0
     var currentZone = ""
+    var stage: CaptureStage = .room
+    /// Frames aceptados en la etapa de referencia.
+    var referenceCount = 0
+    var minReferenceFrames = 0
+    var maxReferenceFrames = 0
+    /// En la etapa de referencia: ya hay frames suficientes para pasar a la habitación.
+    var canContinueToRoom = false
 }
 
 struct SelectionLogEntry: Codable, Sendable {
@@ -72,18 +116,26 @@ struct SelectionLog: Codable, Sendable {
 /// `forward = -columna2`, `pitch = asin(forward.y)`,
 /// `yaw = atan2(forward.x, -forward.z)`. Las vistas con pitch dentro de
 /// [floor, ceiling] son pared y se asignan a uno de `yawSectorCount` sectores.
+///
+/// Etapa de referencia: todos los frames van a la zona `reference`, con su
+/// propio tope (`maxReferenceFrames`) en lugar del tope por celda, para que
+/// los marcadores no se descarten como "zona redundante". Esos frames no
+/// cuentan para la cobertura de sectores, suelo y techo.
 final class FrameSelector: @unchecked Sendable {
-    static let heuristicVersion = 1
+    /// 2: etapa de referencia (zona `reference`).
+    static let heuristicVersion = 2
 
     private let config: SelectionConfiguration
     private let requiresHeight: Bool
     private let lock = NSLock()
 
+    private var stage: CaptureStage
     private var previousPose: (timestamp: TimeInterval, transform: [Float])?
     private var lastAccepted: [Float]?
     private var wallCounts: [Int]
     private var floorCount = 0
     private var ceilingCount = 0
+    private var referenceCount = 0
     private var accepted = 0
     private var rejected = 0
     private var recent: [Bool] = []   // true = rechazo por velocidad/desenfoque
@@ -91,12 +143,18 @@ final class FrameSelector: @unchecked Sendable {
     private var currentZone = ""
     private var currentCell: Cell = .wall(0)
 
-    private enum Cell: Equatable { case wall(Int), floor, ceiling }
+    private enum Cell: Equatable { case wall(Int), floor, ceiling, reference }
 
-    init(configuration: SelectionConfiguration, requiresHeight: Bool) {
+    init(configuration: SelectionConfiguration, requiresHeight: Bool, initialStage: CaptureStage = .room) {
         config = configuration
         self.requiresHeight = requiresHeight
+        stage = initialStage
         wallCounts = Array(repeating: 0, count: configuration.yawSectorCount)
+    }
+
+    /// Pasa de la etapa de referencia a la de la habitación (solo hacia delante).
+    func beginRoomStage() {
+        lock.withLock { stage = .room }
     }
 
     func evaluate(metadata m: CapturedFrameMetadata, quality q: FrameQuality) -> SelectionDecision {
@@ -151,7 +209,12 @@ final class FrameSelector: @unchecked Sendable {
                 wallSectorCounts: wallCounts,
                 floorCount: floorCount,
                 ceilingCount: ceilingCount,
-                currentZone: currentZone)
+                currentZone: currentZone,
+                stage: stage,
+                referenceCount: referenceCount,
+                minReferenceFrames: config.minReferenceFrames,
+                maxReferenceFrames: config.maxReferenceFrames,
+                canContinueToRoom: stage == .reference && referenceCount >= config.minReferenceFrames)
         }
     }
 
@@ -179,7 +242,11 @@ final class FrameSelector: @unchecked Sendable {
            Self.rotationDegrees(t, last) < config.minRotationDegrees {
             return .insufficientSeparation
         }
-        if count(cell) >= config.maxFramesPerCell { return .redundantZone }
+        if cell == .reference {
+            if referenceCount >= config.maxReferenceFrames { return .referenceLimitReached }
+        } else if count(cell) >= config.maxFramesPerCell {
+            return .redundantZone
+        }
         return nil
     }
 
@@ -187,6 +254,7 @@ final class FrameSelector: @unchecked Sendable {
 
     private func insufficiencies() -> [InsufficiencyReason] {
         var out: [InsufficiencyReason] = []
+        if stage == .reference { out.append(.referenceStageActive) }
         if accepted < config.minAcceptedFrames { out.append(.tooFewFrames) }
         for (i, c) in wallCounts.enumerated() where c < config.framesPerCellTarget {
             out.append(.wallSectorUncovered(i))
@@ -201,6 +269,9 @@ final class FrameSelector: @unchecked Sendable {
         if recent.count >= config.recentDecisionWindow,
            Double(recent.filter { $0 }.count) / Double(recent.count) >= config.recentSlowFraction {
             return .moveSlowlySideways
+        }
+        if stage == .reference {
+            return referenceCount >= config.minReferenceFrames ? .continueToRoom : .captureReferenceMarkers
         }
         let uncoveredWalls = missing.compactMap { r -> Int? in
             if case .wallSectorUncovered(let i) = r { return i } else { return nil }
@@ -226,6 +297,7 @@ final class FrameSelector: @unchecked Sendable {
     }
 
     private func cell(for t: [Float]) -> Cell {
+        if stage == .reference { return .reference }
         let fx = Double(-t[8]), fy = Double(-t[9]), fz = Double(-t[10])
         let pitch = asin(max(-1, min(1, fy))) * 180 / .pi
         if pitch >= config.ceilingPitchDegrees { return .ceiling }
@@ -241,6 +313,7 @@ final class FrameSelector: @unchecked Sendable {
         case .wall(let s): return wallCounts[s]
         case .floor: return floorCount
         case .ceiling: return ceilingCount
+        case .reference: return referenceCount
         }
     }
 
@@ -249,14 +322,16 @@ final class FrameSelector: @unchecked Sendable {
         case .wall(let s): wallCounts[s] += 1
         case .floor: floorCount += 1
         case .ceiling: ceilingCount += 1
+        case .reference: referenceCount += 1
         }
     }
 
     private static func label(_ cell: Cell) -> String {
         switch cell {
-        case .wall(let s): return "wall_\(s)"
-        case .floor: return "floor"
-        case .ceiling: return "ceiling"
+        case .wall(let s): return "\(CaptureZone.wallPrefix)\(s)"
+        case .floor: return CaptureZone.floor
+        case .ceiling: return CaptureZone.ceiling
+        case .reference: return CaptureZone.reference
         }
     }
 

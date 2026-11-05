@@ -171,7 +171,7 @@ final class ScanProcessingFlow {
         // la referencia aparece lo bastante. La app no detecta marcadores.
         if decision == .useReference && !checkAccepted {
             step = .uploadingCheckSubset
-            let subset = UploadPlanner.referenceCheckSubset(frames, count: configuration.referenceCheckFrameCount)
+            let subset = UploadPlanner.referenceCheckFrames(frames, count: configuration.referenceCheckFrameCount)
             try await upload(subset, client: client, scanID: scanID)
             let result = try await client.checkMetricReference(
                 scanID: scanID, frameIDs: subset.map { $0.metadata.frameID.uuidString })
@@ -262,7 +262,10 @@ final class ScanProcessingFlow {
                 let text = body.map { "\($0.errorCode): \($0.message)" } ?? "el backend respondió \(status) sin detalle"
                 return FlowFailure(message: text, retryable: false)
             case .transport(let message):
-                return FlowFailure(message: "Sin conexión con el backend: \(message)", retryable: true)
+                return FlowFailure(message: "Sin conexión con el backend: \(message). Comprueba que el iPhone y el PC "
+                                   + "están en la misma red, que el backend se lanzó con SCANIT_HOST=0.0.0.0 y que la "
+                                   + "IP de SCANIT_API_BASE_URL es la del adaptador conectado del PC "
+                                   + "(docs/development-environment.md).", retryable: true)
             case .notImplemented:
                 return FlowFailure(message: "Operación no implementada.", retryable: false)
             }

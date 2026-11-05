@@ -9,13 +9,13 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
-from . import aruco, reference_check
+from . import aruco, aruco_sheet, reference_check
 from .colmap import validate_job_parameters
 from .config import Settings
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
@@ -100,6 +100,38 @@ def _job_response(job: dict[str, Any]) -> JobResponse:
 
 
 router = APIRouter()
+
+
+@router.get("/health")
+def health(request: Request) -> dict[str, str]:
+    """Comprobación de conectividad para la app ("Probar conexión"). No toca el disco
+    ni R2: solo confirma que la API responde. Con la base de datos inaccesible, lanza
+    el error 500 explícito en vez de responder `ok`."""
+    _store(request).ping()
+    return {"status": "ok", "service": "scanit-api", "version": request.app.version}
+
+
+@router.get("/calibration-board/sheet.pdf", response_class=Response,
+            responses={200: {"content": {"application/pdf": {}}}})
+def calibration_board_sheet(
+    request: Request,
+    marker_side_m: Annotated[float | None, Query(gt=0, allow_inf_nan=False,
+                                                 description="Lado del cuadrado negro, en metros")] = None,
+    paper: Annotated[Literal["letter", "a4"] | None, Query(description="Tamaño de papel")] = None,
+) -> Response:
+    """Hoja imprimible de la ScanIt Calibration Board (un marcador por página, a tamaño
+    real). No depende de ningún escaneo: la definición de la board es reutilizable; la
+    escala no (spec 03)."""
+    settings = _settings(request)
+    sheet = aruco_sheet.SheetRequest.from_settings(settings, marker_side_m, paper)
+    try:
+        pdf = aruco_sheet.build_sheet(sheet, settings)
+    except aruco_sheet.SheetError as exc:
+        raise bad_request(exc.error_code, exc.message, exc.details) from exc
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="{aruco_sheet.sheet_filename(sheet)}"',
+        "Cache-Control": "no-store",
+    })
 
 
 @router.post("/scans", response_model=ScanResponse, status_code=201)

@@ -157,6 +157,11 @@ class JobStore:
         finally:
             db.close()
 
+    def ping(self) -> None:
+        """Comprueba que la base de datos responde (`GET /health`)."""
+        with self._read() as db:
+            db.execute("SELECT 1").fetchone()
+
     # --- Scans -------------------------------------------------------------
 
     def create_scan(self, device_model: str, ios_version: str, capture_method: str) -> dict[str, Any]:

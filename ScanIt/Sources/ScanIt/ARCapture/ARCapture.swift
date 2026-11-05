@@ -87,6 +87,14 @@ struct SelectionConfiguration: Codable, Sendable {
     /// Ventana de decisiones recientes para detectar movimiento demasiado rápido.
     var recentDecisionWindow: Int = 10
     var recentSlowFraction: Double = 0.5
+
+    // Etapa de referencia (marcadores ArUco), antes del recorrido de la habitación.
+    // iOS no detecta ArUco: el contador solo garantiza vistas variadas; la
+    // confirmación llega con la comprobación previa del backend (006b).
+    /// Frames aceptados necesarios para poder pasar a la habitación.
+    var minReferenceFrames: Int = 12
+    /// Tope de frames de la etapa (sustituye al tope por celda).
+    var maxReferenceFrames: Int = 40
 }
 
 /// Errores explícitos de captura; no hay fallbacks silenciosos.

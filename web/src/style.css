@@ -178,3 +178,18 @@ button.link { background: none; border: 0; padding: 2px 0; color: var(--accent);
 .embedded .mode-message { top: calc(env(safe-area-inset-top) + 100px); max-width: 70%; }
 .embedded .toolbar { top: calc(env(safe-area-inset-top) + 50px); right: 8px; left: 8px; justify-content: flex-start; }
 .embedded .modes button, .embedded .toolbar > button { padding: 8px 12px; }
+
+/* --- Hoja imprimible ArUco (solo navegador) --- */
+.aruco-sheet { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+.aruco-sheet h2 { font-size: 14px; margin: 0 0 4px; }
+.aruco-sheet .hint { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.aruco-sheet form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.aruco-sheet label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.aruco-sheet input { width: 5em; }
+.aruco-sheet select { font: inherit; color: var(--text); background: #11151b; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.aruco-status { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.aruco-status:empty { display: none; }
+.aruco-status[data-state='error'] { color: var(--err); }
+.aruco-status[data-state='loaded'] { color: var(--ok); }
+.aruco-sheet a { display: inline-block; margin-top: 6px; color: var(--accent); }
+.aruco-sheet a[hidden] { display: none; }

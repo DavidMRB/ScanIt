@@ -44,5 +44,11 @@ debe convertirla explícitamente al sistema `scanit-right-handed-y-up` antes de
 generar el resultado. Las dimensiones reales de la imagen se leen del buffer
 capturado y no se asumen por modelo de teléfono.
 
+`zone` (opcional, máx. 32 caracteres) indica la etapa o zona de captura con la
+que la app seleccionó el frame: `reference` (etapa de marcadores ArUco, solo con
+"Usar referencia"), `wall_N` (sector de orientación N, de `yaw_sector_count`
+porciones iguales de 360°; **no** es una pared detectada), `floor` o `ceiling`.
+Es informativo: el backend no lo usa para reconstruir ni para escalar.
+
 El backend debe rechazar frames duplicados, manifiestos incompletos y
 referencias a archivos inexistentes.

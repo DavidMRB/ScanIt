@@ -55,15 +55,18 @@ class FrameDetections:
     low_quality: int = 0
 
 
-def make_detector(dictionary: str) -> "cv2.aruco.ArucoDetector":
+def get_dictionary(dictionary: str) -> "cv2.aruco.Dictionary":
     if dictionary not in _DICTIONARIES:
         raise ArucoError("UNSUPPORTED_ARUCO_DICTIONARY", f"Diccionario no soportado: {dictionary}")
+    return cv2.aruco.getPredefinedDictionary(_DICTIONARIES[dictionary])
+
+
+def make_detector(dictionary: str) -> "cv2.aruco.ArucoDetector":
     parameters = cv2.aruco.DetectorParameters()
     # Sin refinamiento las esquinas se redondean a píxel enteros y el lado
     # aparente (y con él la distancia estimada) sale sesgado ~1-3 %.
     parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    return cv2.aruco.ArucoDetector(
-        cv2.aruco.getPredefinedDictionary(_DICTIONARIES[dictionary]), parameters)
+    return cv2.aruco.ArucoDetector(get_dictionary(dictionary), parameters)
 
 
 def _solve_pose(object_points: np.ndarray, image_points: np.ndarray, k: np.ndarray):

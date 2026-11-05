@@ -14,6 +14,8 @@ Base local configurable mediante `SCANIT_API_BASE_URL`.
 | GET | `/scans/{scan_id}/measurements` | Obtener mediciones |
 | POST | `/scans/{scan_id}/measurement-references` | Registrar `m_real` |
 | GET | `/scans/{scan_id}/models` | Obtener artefactos finales |
+| GET | `/health` | Comprobar que el backend responde ("Probar conexión" de la app) |
+| GET | `/calibration-board/sheet.pdf` | Hoja imprimible de la ScanIt Calibration Board |
 
 `PUT /metric-reference` registra la decisión del usuario (`use_reference` o
 `defer_reference`) y, si corresponde, las dimensiones conocidas de la board.
@@ -44,3 +46,27 @@ Identificadores: `wall-N-length`, `room-height`,
 `diagonal-corner-A-corner-B`, `distance-<punto_a>-<punto_b>`. `m_real` se asocia
 por `measurement_id`; las mediciones aproximadas y sin escala se conservan
 etiquetadas, y el error solo se calcula con unidad `m`.
+
+## Hoja imprimible de la referencia
+
+`GET /calibration-board/sheet.pdf?marker_side_m=0.10&paper=letter` devuelve un PDF
+(`application/pdf`, `Content-Disposition: inline`) con un marcador ArUco por página
+(board `scanit-v1`, `DICT_4X4_50`, IDs 0 y 1). El cuadrado negro exterior mide
+`marker_side_m` al imprimir al 100 %; cada página lleva marcas de centro y una regla de
+control de 10 cm. Parámetros opcionales: `marker_side_m` (metros, por defecto
+`sheet_default_marker_side_m`) y `paper` (`letter` o `a4`, por defecto
+`sheet_default_paper`). No depende de ningún escaneo: la definición de la board es
+reutilizable, la escala no.
+
+Errores `400`: `MARKER_SIDE_OUT_OF_RANGE` (fuera de `min_marker_side_m`…`max_marker_side_m`),
+`MARKER_TOO_LARGE_FOR_PAPER` (`details.max_marker_side_m`) e `INVALID_REQUEST`
+(parámetros mal formados o papel no admitido). La piden la app iOS (pantalla de
+referencia métrica, menú Compartir/Imprimir) y el visor web (panel "Hoja de marcadores
+ArUco"); también se genera en el PC con `python -m scanit.aruco_sheet`.
+
+## Comprobación de conexión
+
+`GET /health` responde `200` con `{"status": "ok", "service": "scanit-api", "version": "..."}`
+tras consultar la base de datos; si esta no responde, `500 INTERNAL_ERROR`. La app lo usa
+en "Probar conexión" y exige `service == "scanit-api"` para distinguir el backend de otro
+servicio que escuche en esa IP y puerto.

@@ -20,6 +20,8 @@ final class ARFrameCapture: FrameCapturing {
     let guidance = CaptureGuidanceState()
     /// Si se solicita altura, el techo es requisito de captura (MVP-SCOPE §6).
     var requiresHeight = true
+    /// Con "Usar referencia", la captura empieza por la etapa de marcadores ArUco.
+    var startsWithReference = false
 
     private(set) var isRunning = false
     private(set) var receivedFrameCount = 0
@@ -43,7 +45,8 @@ final class ARFrameCapture: FrameCapturing {
                 throw CaptureError.worldTrackingUnsupported
             }
             ingestor?.store.removeAll()
-            let ingestor = try FrameIngestor(configuration: configuration, requiresHeight: requiresHeight) { [weak self] event in
+            let ingestor = try FrameIngestor(configuration: configuration, requiresHeight: requiresHeight,
+                                             initialStage: startsWithReference ? .reference : .room) { [weak self] event in
                 Task { @MainActor in self?.apply(event) }
             }
             self.ingestor = ingestor
@@ -64,6 +67,12 @@ final class ARFrameCapture: FrameCapturing {
         session.pause()
         isRunning = false
         ingestor?.finish()
+    }
+
+    /// Termina la etapa de marcadores y sigue con la habitación en la misma
+    /// `ARSession` (no se reinicia el tracking: el mundo ARKit es el mismo).
+    func beginRoomStage() {
+        ingestor?.beginRoomStage()
     }
 
     private func requireCameraPermission() async throws {
@@ -114,11 +123,12 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
     private var lastEvaluatedTimestamp: TimeInterval = -.infinity
     private var tracking = "not_available"
 
-    init(configuration: CaptureConfiguration, requiresHeight: Bool,
+    init(configuration: CaptureConfiguration, requiresHeight: Bool, initialStage: CaptureStage,
          report: @escaping @Sendable (Event) -> Void) throws {
         config = configuration
         self.report = report
-        selector = FrameSelector(configuration: configuration.selection, requiresHeight: requiresHeight)
+        selector = FrameSelector(configuration: configuration.selection, requiresHeight: requiresHeight,
+                                 initialStage: initialStage)
         store = try CandidateFrameStore()
         super.init()
     }
@@ -151,6 +161,15 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         report(.failure(.sessionFailed(error.localizedDescription)))
+    }
+
+    /// En la cola de evaluación, para que los frames ya encolados se asignen a la
+    /// etapa en la que se capturaron.
+    func beginRoomStage() {
+        processing.async { [self] in
+            selector.beginRoomStage()
+            publishStats(force: true)
+        }
     }
 
     /// Cierra la evaluación pendiente, escribe el log de la heurística y
