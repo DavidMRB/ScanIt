@@ -117,6 +117,7 @@ input { -webkit-user-select: text; user-select: text; }
 
 /* --- Navegación y mediciones (Task 015) --- */
 .modes { display: flex; gap: 0; }
+.modes[hidden] { display: none; }
 .modes button { border-radius: 0; }
 .modes button:first-child { border-radius: 6px 0 0 6px; }
 .modes button:last-child { border-radius: 0 6px 6px 0; }

@@ -52,6 +52,9 @@ export class ModelViewer {
 
     /** @type {THREE.Object3D | null} */
     this.model = null;
+    /** @type {{ structure: THREE.Object3D | null, detail: THREE.Object3D | null } | null} */
+    this.layers = null;
+    this.layerView = 'all';
     /** Modo de navegación: `inspect` (órbita), `walk` (recorrido) o `measure` (órbita + medir). */
     this.mode = 'inspect';
     this.walk = new WalkController(this.camera, this.renderer.domElement);
@@ -196,10 +199,45 @@ export class ModelViewer {
     this.clearModel();
     this.model = object;
     this.scene.add(object);
+    this._initLayers(object);
     this.stats = collectStats(object);
     // Límites por defecto: la caja del modelo. El resultado (`spatial_result`) los afina con `setNavigation`.
     this.setNavigation({ bounds: { min: box.min.toArray(), max: box.max.toArray() }, unit: 'arbitrary_unit' });
     this.frame();
+  }
+
+  /**
+   * Capas con nombre del GLB ("structure" = habitación cerrada, "detail" = malla densa). Con las dos, la
+   * vista inicial es solo la estructura; con una sola (o con un GLB antiguo sin capas), se muestra todo.
+   * @param {THREE.Object3D} object
+   */
+  _initLayers(object) {
+    const structure = object.getObjectByName('structure') ?? null;
+    const detail = object.getObjectByName('detail') ?? null;
+    this.layers = { structure, detail };
+    this.layerView = structure && detail ? 'structure' : structure ? 'structure' : detail ? 'detail' : 'all';
+    if (structure && detail) {
+      structure.visible = true;
+      detail.visible = false;
+    }
+  }
+
+  /** `true` si el modelo trae las dos capas y tiene sentido elegir entre ellas. */
+  hasLayers() {
+    return Boolean(this.layers?.structure && this.layers?.detail);
+  }
+
+  /**
+   * Elige qué capas se ven: `structure`, `detail` o `both`. No hace nada sin las dos capas.
+   * @param {'structure' | 'detail' | 'both'} view
+   */
+  setLayerView(view) {
+    if (!this.hasLayers()) return;
+    if (!['structure', 'detail', 'both'].includes(view)) throw new ViewerError('INVALID_LAYER', `Capa desconocida: ${view}`);
+    this.layers.structure.visible = view !== 'detail';
+    this.layers.detail.visible = view !== 'structure';
+    this.layerView = view;
+    this.stats = collectStats(this.model);
   }
 
   clearModel() {
@@ -208,6 +246,8 @@ export class ModelViewer {
     this.scene.remove(this.model);
     disposeObject(this.model);
     this.model = null;
+    this.layers = null;
+    this.layerView = 'all';
     this.stats = { primitive: 'none', vertices: 0, triangles: 0, points: 0 };
   }
 
@@ -273,7 +313,7 @@ function collectStats(root) {
   const stats = { primitive: 'none', vertices: 0, triangles: 0, points: 0 };
   let meshes = 0;
   let clouds = 0;
-  root.traverse((child) => {
+  root.traverseVisible((child) => {
     const position = child.geometry?.attributes?.position;
     if (!position) return;
     if (child.isPoints) {

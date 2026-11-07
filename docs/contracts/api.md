@@ -33,6 +33,30 @@ Errores: JSON con `error_code`, `message` y, cuando corresponda, `details`.
 Usar `400` para datos inválidos, `404` para recursos inexistentes, `409` para
 conflictos de estado y `500` solo para errores no recuperables.
 
+## Modo del modelo
+
+`POST /scans/{scan_id}/process` acepta `{"parameters": {"model_mode": "structure"}}`:
+
+| `model_mode` | Modelo | Procesamiento |
+|---|---|---|
+| `structure` (por defecto) | Habitación cerrada: suelo, techo y paredes | Rápido: no ejecuta el MVS (usa la nube dispersa) ni la malla de Poisson |
+| `detail` | Malla densa con el detalle de muebles y objetos | Ejecuta el MVS (requiere COLMAP con CUDA); mucho más lento |
+| `both` | Las dos capas | El más lento |
+
+Un valor distinto devuelve `400` (`INVALID_JOB_PARAMETERS`). El modo por defecto del servidor es
+`SCANIT_MODEL_MODE`. Un `run_mvs` explícito en `parameters` prevalece sobre el MVS implícito del modo.
+El resultado indica el modo en `model.mode` y `model.layers` (ver `storage-and-result.md`).
+
+### Alinear paredes (`align_walls`)
+
+`parameters.align_walls` (booleano, opcional) es el interruptor de la app. Con `true`, las paredes que se
+desvían menos de `shell_align_switch_deg` (20° por defecto) de los ejes dominantes de la habitación se
+enderezan, de modo que las esquinas quedan a 90° y las paredes opuestas paralelas; las que se desvían más no
+se tocan. Con `false` se respeta lo observado, y sin el parámetro manda el valor del servidor
+(`shell_orthogonalize_deg`, 0 = desactivado). Es útil en habitaciones rectangulares; en una habitación
+irregular conviene dejarlo apagado. Si se aplica, el resultado lleva el aviso `WALLS_ALIGNED` y
+`geometry.quality.shell.alignment` indica qué paredes se giraron y cuántos grados.
+
 ## Mediciones
 
 `GET /scans/{scan_id}/measurements` devuelve `scale_source`,

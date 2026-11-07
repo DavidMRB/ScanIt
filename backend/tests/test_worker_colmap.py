@@ -48,7 +48,8 @@ def test_job_runs_the_whole_pipeline_and_completes_with_glb_and_result(dataset, 
     bad = client.post(f"/scans/{scan_id}/process", json={"parameters": {"nope": 1}})
     assert bad.status_code == 400 and bad.json()["error_code"] == "INVALID_JOB_PARAMETERS"
 
-    job = client.post(f"/scans/{scan_id}/process", json={"parameters": {"run_mvs": False}}).json()
+    job = client.post(f"/scans/{scan_id}/process",
+                      json={"parameters": {"run_mvs": False, "model_mode": "detail"}}).json()
     store = JobStore(settings.db_path)
     assert run_once(store, settings, colmap_pipeline) is True
 
@@ -103,6 +104,57 @@ def test_job_runs_the_whole_pipeline_and_completes_with_glb_and_result(dataset, 
     assert geometry["spatial_result"]["coordinate_system"]["unit"] == "arbitrary_unit"
 
 
+def test_structure_is_the_default_mode_and_skips_mvs_and_the_mesh(dataset, tmp_path):  # noqa: F811
+    _, images, frames, _ = dataset
+    settings = replace(Settings(), data_dir=tmp_path)
+    client = TestClient(create_app(settings))
+    scan_id = client.post("/scans", json={"device_model": "iPhone14,7", "ios_version": "17.5"}).json()["scan_id"]
+    client.put(f"/scans/{scan_id}/metric-reference", json={"decision": "defer_reference"})
+    upload_all(client, scan_id, images, frames)
+    job = client.post(f"/scans/{scan_id}/process").json()          # sin parámetros: modo por defecto
+    assert run_once(JobStore(settings.db_path), settings, colmap_pipeline) is True
+
+    done = client.get(f"/scans/{scan_id}/jobs/{job['job_id']}").json()
+    assert done["processing_status"] == "COMPLETED" and done["error"] is None
+    assert "Modo del modelo: structure (sin MVS" in done["log"]
+    job_dir = Path(settings.scan_dir(scan_id)) / "jobs" / job["job_id"]
+    result_colmap = json.loads((job_dir / "colmap" / "colmap_result.json").read_text())
+    assert result_colmap["mvs"]["status"] == "skipped"
+    assert not (job_dir / "geometry" / "mesh.ply").exists()         # sin malla de Poisson
+    geometry = json.loads((job_dir / "geometry" / "geometry.json").read_text())
+    assert geometry["quality"]["cloud_source"] == "sparse"
+    assert "DENSE_CLOUD_NOT_AVAILABLE" not in {w["code"] for w in geometry["warnings"]}   # esperado, no es un aviso
+
+    document, _ = read_glb_document(job_dir / "output" / "model.glb")
+    assert [n["name"] for n in document["nodes"]] == ["structure"]
+    assert document["asset"]["extras"]["model_mode"] == "structure"
+    assert document["materials"][-1]["doubleSided"] is False        # se ve desde dentro
+    result = json.loads((job_dir / "output" / "result.json").read_text())
+    assert result["model"]["mode"] == "structure" and result["model"]["layers"] == ["structure"]
+
+
+def test_align_walls_switch_sets_the_axis_alignment_tolerance():
+    from scanit.worker import geometry_settings
+    settings = replace(Settings(), shell_orthogonalize_deg=0.0, shell_align_switch_deg=20.0)
+    assert geometry_settings(settings, {}) is settings                                       # sin parámetro: el servidor
+    assert geometry_settings(settings, {"model_mode": "both"}).shell_orthogonalize_deg == 0.0
+    assert geometry_settings(settings, {"align_walls": True}).shell_orthogonalize_deg == 20.0
+    on_by_default = replace(settings, shell_orthogonalize_deg=15.0)
+    assert geometry_settings(on_by_default, {"align_walls": False}).shell_orthogonalize_deg == 0.0   # el interruptor manda
+    assert geometry_settings(on_by_default, {}).shell_orthogonalize_deg == 15.0
+
+
+def test_invalid_model_mode_is_rejected_when_creating_the_job(dataset, tmp_path):  # noqa: F811
+    _, images, frames, _ = dataset
+    client = TestClient(create_app(replace(Settings(), data_dir=tmp_path)))
+    scan_id = client.post("/scans", json={"device_model": "iPhone14,7", "ios_version": "17.5"}).json()["scan_id"]
+    client.put(f"/scans/{scan_id}/metric-reference", json={"decision": "defer_reference"})
+    upload_all(client, scan_id, images, frames)
+    bad = client.post(f"/scans/{scan_id}/process", json={"parameters": {"model_mode": "todo"}})
+    assert bad.status_code == 400 and bad.json()["error_code"] == "INVALID_JOB_PARAMETERS"
+    assert "model_mode" in bad.json()["message"]
+
+
 def test_mvs_without_cuda_fails_the_job_with_explicit_code(dataset, tmp_path):  # noqa: F811
     from scanit.colmap import colmap_has_cuda
     if colmap_has_cuda("colmap"):
@@ -113,7 +165,7 @@ def test_mvs_without_cuda_fails_the_job_with_explicit_code(dataset, tmp_path):  
     scan_id = client.post("/scans", json={"device_model": "iPhone14,7", "ios_version": "17.5"}).json()["scan_id"]
     client.put(f"/scans/{scan_id}/metric-reference", json={"decision": "defer_reference"})
     upload_all(client, scan_id, images, frames)
-    job = client.post(f"/scans/{scan_id}/process").json()  # run_mvs por defecto
+    job = client.post(f"/scans/{scan_id}/process", json={"parameters": {"model_mode": "detail"}}).json()  # MVS activo
     run_once(JobStore(settings.db_path), settings, colmap_pipeline)
     done = client.get(f"/scans/{scan_id}/jobs/{job['job_id']}").json()
     assert done["error"]["error_code"] == "MVS_CUDA_UNAVAILABLE"

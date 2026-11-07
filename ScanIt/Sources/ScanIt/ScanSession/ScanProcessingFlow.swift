@@ -58,6 +58,8 @@ final class ScanProcessingFlow {
     @ObservationIgnored private var referenceSent = false
     @ObservationIgnored private var checkAccepted = false
     @ObservationIgnored private var jobID: String?
+    @ObservationIgnored private var modelMode: ModelMode = .default
+    @ObservationIgnored private var alignWalls = false
 
     init(configuration: UploadConfiguration = UploadConfiguration(),
          makeClient: @escaping ClientProvider = { try ScanItAPIClient() }) {
@@ -65,9 +67,12 @@ final class ScanProcessingFlow {
         self.makeClient = makeClient
     }
 
-    /// Inicia el envío de los frames aceptados con la referencia elegida.
-    func start(frames: [CandidateFrame], reference: MetricReference) {
+    /// Inicia el envío de los frames aceptados con la referencia elegida y el modo de modelo pedido.
+    func start(frames: [CandidateFrame], reference: MetricReference, mode: ModelMode = .default,
+               alignWalls: Bool = false) {
         reset()
+        modelMode = mode
+        self.alignWalls = alignWalls
         self.frames = frames
         decision = reference.decision
         board = reference.decision == .useReference ? reference.board : nil
@@ -193,7 +198,7 @@ final class ScanProcessingFlow {
             if let existing = try await client.getScan(scanID: scanID).latestJob {
                 jobID = existing.jobId
             } else {
-                let created = try await client.createJob(scanID: scanID)
+                let created = try await client.createJob(scanID: scanID, mode: modelMode, alignWalls: alignWalls)
                 job = created
                 jobID = created.jobId
             }

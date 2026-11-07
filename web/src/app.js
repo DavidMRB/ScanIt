@@ -67,6 +67,11 @@ export class ViewerApp {
               <button type="button" data-role="mode-walk" aria-pressed="false">Recorrido</button>
               <button type="button" data-role="mode-measure" aria-pressed="false">Medir</button>
             </div>
+            <div class="modes layers" role="group" aria-label="Capas del modelo" data-role="layers" hidden>
+              <button type="button" data-role="layer-structure" aria-pressed="true">Estructura</button>
+              <button type="button" data-role="layer-detail" aria-pressed="false">Detalle</button>
+              <button type="button" data-role="layer-both" aria-pressed="false">Ambos</button>
+            </div>
             <button type="button" data-role="frame">Reencuadrar</button>
             <button type="button" data-role="reload">Recargar</button>
           </div>
@@ -109,6 +114,9 @@ export class ViewerApp {
     this.notesEl = q('notes');
     this.input = /** @type {HTMLInputElement} */ (q('scan-input'));
     this.reloadButton = q('reload');
+    this.layersEl = q('layers');
+    this.layerButtons = { structure: q('layer-structure'), detail: q('layer-detail'), both: q('layer-both') };
+    for (const [view, button] of Object.entries(this.layerButtons)) button.addEventListener('click', () => this._setLayerView(view));
     q('scan-form').addEventListener('submit', (event) => {
       event.preventDefault();
       this.load(this.input.value.trim());
@@ -147,6 +155,21 @@ export class ViewerApp {
     const dd = document.createElement('dd');
     dd.textContent = value;
     this.infoEl.append(dt, dd);
+    return dd;
+  }
+
+  /** El interruptor solo aparece si el modelo trae las dos capas (estructura y detalle). */
+  _setupLayers() {
+    const available = typeof this.viewer.hasLayers === 'function' && this.viewer.hasLayers();
+    this.layersEl.hidden = !available;
+    if (available) this._setLayerView(this.viewer.layerView);
+  }
+
+  /** @param {'structure' | 'detail' | 'both'} view */
+  _setLayerView(view) {
+    this.viewer.setLayerView(view);
+    for (const [name, button] of Object.entries(this.layerButtons)) button.setAttribute('aria-pressed', String(name === view));
+    if (this._contentValue) this._contentValue.textContent = describeStats(this.viewer.stats);
   }
 
   _resetInfo() {
@@ -164,6 +187,8 @@ export class ViewerApp {
     const abort = new AbortController();
     this._abort = abort;
     this._resetInfo();
+    this._contentValue = null;
+    this.layersEl.hidden = true;
     this.navigation?.reset();
     try {
       validateScanId(scanId);
@@ -197,7 +222,8 @@ export class ViewerApp {
 
       this._row('Escaneo', scanId);
       this._row('Modelo', `${artifact.name} (${formatBytes(bytes.length)})`);
-      this._row('Contenido', describeStats(this.viewer.stats));
+      this._contentValue = this._row('Contenido', describeStats(this.viewer.stats));
+      this._setupLayers();
       this._setState('loaded', 'Modelo cargado.');
       await this._loadMetadata(options);
     } catch (error) {

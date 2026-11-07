@@ -26,9 +26,17 @@ Nunca se incluyen en el repositorio, en la app ni en el visor.
   "metric_status": "validated",
   "spatial_result": {},
   "measurements": [],
-  "model": {"format": "glb", "storage_key": "scans/scan-123/model.glb"}
+  "model": {"format": "glb", "storage_key": "scans/scan-123/model.glb",
+            "mode": "structure", "layers": ["structure"]}
 }
 ```
+
+`model.mode` es el modo pedido (`structure`, `detail` o `both`, parámetro de job `model_mode`) y
+`model.layers` las capas del GLB: cada capa es un nodo con ese nombre. `structure` es la habitación
+cerrada (suelo, techo y paredes de `spatial_result`; material de una sola cara: se ve desde dentro) y
+`detail` la malla densa. Con `both` el visor muestra primero la estructura. `asset.extras` del GLB repite
+`model_mode`, `layers` y `default_layer`. Un resultado anterior sin `mode` ni `layers` equivale a un
+único nodo con la malla.
 
 Los campos usan `snake_case`. `calibration_status` y `processing_status`
 describen estados del backend; `publication_status` describe la subida final.

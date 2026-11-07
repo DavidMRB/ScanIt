@@ -65,6 +65,28 @@ describe('herramienta de medición por puntos', () => {
     expect(hit.position.y).toBeCloseTo(2.5, 3);
   });
 
+  it('no mide sobre una capa oculta: el rayo la atraviesa', async () => {
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'clientWidth', { value: WIDTH, configurable: true });
+    Object.defineProperty(container, 'clientHeight', { value: HEIGHT, configurable: true });
+    document.body.append(container);
+    const viewer = new ModelViewer(container, { createRenderer: fakeRenderer });
+    viewer.setModel((await parseGlb(fixtureBytes('room-layers.glb'))).scene);   // estructura visible, detalle oculto
+    viewer.camera.updateMatrixWorld();
+    const element = viewer.renderer.domElement;
+    element.getBoundingClientRect = () => ({ left: 0, top: 0, width: WIDTH, height: HEIGHT, right: WIDTH, bottom: HEIGHT });
+    const tool = new PointMeasureTool({
+      getModel: () => viewer.model, camera: viewer.camera, element, snapPoints: [], scale: { unit: 'm', metricStatus: 'validated' },
+    });
+    const p = new THREE.Vector3(2, 2.5, 2.5).project(viewer.camera);                    // centro del techo
+    const at = [((p.x + 1) / 2) * WIDTH, ((1 - p.y) / 2) * HEIGHT];
+    // Las dos capas tienen un techo en y = 2,5: con la estructura visible hay un impacto...
+    expect(tool.pick(...at)).not.toBeNull();
+    // ...y si se oculta todo el modelo, el rayo no debe fijar ningún punto.
+    viewer.layers.structure.visible = false;
+    expect(tool.pick(...at)).toBeNull();
+  });
+
   it('un toque fuera del modelo no fija ningún punto', async () => {
     const { tool, states } = await setup({ snap: false });
     expect(tool.tap(2, 2)).toBe(false);                       // esquina de la pantalla: fondo

@@ -104,7 +104,7 @@ def run(captured, tmp_path_factory):
 
         # 6. Job (responde de inmediato) y worker en paralelo.
         started = time.perf_counter()
-        job = client.post(f"/scans/{scan_id}/process", json={"parameters": {"run_mvs": False}})
+        job = client.post(f"/scans/{scan_id}/process", json={"parameters": {"run_mvs": False, "model_mode": "both"}})
         create_job_seconds = time.perf_counter() - started
         job_id = job.json()["job_id"]
 
@@ -223,6 +223,8 @@ def test_the_published_artifacts_can_be_downloaded_with_presigned_urls_and_are_c
     path.write_bytes(glb)
     mesh = o3d.io.read_triangle_mesh(str(path))
     assert len(mesh.triangles) > 100                                  # el modelo se abre
+    layers = {n["name"] for n in json.loads(glb[20:20 + int.from_bytes(glb[12:16], "little")])["nodes"]}
+    assert layers == {"structure", "detail"}                          # modo "both": las dos capas publicadas
 
     result = requests.get(artifacts["result.json"]["url"], timeout=20).json()
     assert result["capture_method"] == "photogrammetry"

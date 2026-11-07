@@ -58,6 +58,54 @@ Supuestos provisionales y ajustables: `minReferenceFrames = 12`,
 `maxReferenceFrames = 40`, papel por defecto carta, lado por defecto 10 cm, margen de
 página 10 mm (lado máximo: 13,5 cm en carta y 13,0 cm en A4).
 
+## Ampliación: habitación cerrada y modos del modelo (2026-11-04)
+
+Tras el primer modelo denso (`Escaneo_2.png`: texturas correctas, pero paredes y techo con huecos y sin forma de
+habitación) el usuario pidió, y se confirmó: vista por defecto solo con la **estructura**; dos opciones más
+(**detalle** y **ambos**, más lentas); y paredes que se cierren por **intersección de planos** para que la
+habitación quede completa (suelo, techo y todas las paredes).
+
+- **Causa de los huecos:** las paredes lisas y blancas casi no dan puntos (ni con MVS) y Poisson solo
+  reconstruye donde hay puntos. La geometría ya detectaba suelo, techo y paredes (`geometry.json`), pero el GLB
+  solo exportaba la malla.
+- **Envolvente cerrada** (`backend/scanit/shell.py`, `geometry.py`): fusiona planos duplicados, une las paredes por
+  intersección en un polígono cerrado (también cóncavo, p. ej. en L), cierra los lados que faltan con paredes
+  perpendiculares a las opuestas y suelo/techo con la forma del polígono. Lo inferido lleva `inferred: true` y las
+  mediciones asociadas pasan a confianza baja. Techo ausente: se infiere de la parte alta de la nube y se avisa
+  (`CEILING_INFERRED`); esto **sustituye** al comportamiento anterior (avisar sin inventar). Con
+  `shell_enabled = False` o menos de `shell_min_walls` paredes se conserva el comportamiento anterior.
+- **Orientación de paredes:** el interior se decide por dónde hay puntos de suelo/techo junto a la pared (solo
+  existen dentro de la habitación) y no solo por la cámara más cercana, que fallaba en habitaciones cóncavas.
+- **Modos** (`export.py`, `colmap.py`, `worker.py`): GLB con un nodo por capa (`structure`, `detail`); la estructura usa
+  material de una sola cara (se ve desde dentro). `structure` no ejecuta MVS ni Poisson. App: selector en
+  `ReviewView`. Visor: interruptor Estructura/Detalle/Ambos; las mediciones por toque ignoran la capa oculta.
+- **Comprobación con datos reales** (`scan-18c14ea3bf53`, 99 imágenes registradas, sin escala; plano cenital y render
+  de la estructura, sin ver todavía el visor): las tres nubes dan una habitación **cerrada** de 4-5 paredes, pero la
+  forma depende de la nube porque la detección de planos es inestable en esta habitación (muebles en la zona oeste):
+
+  | Nube | Puntos (tras limpiar) | Paredes (observadas + inferidas) | Apoyo de suelo / techo | Observación |
+  |---|---|---|---|---|
+  | Dispersa (SfM) | 10 019 (6 356) | 3 + 1 | 1 756 / 234 | La pared inferida sale inclinada y deja fuera parte de los puntos |
+  | Densa ligera (MVS 500 px, solo fotométrico) | 121 985 (28 788) | 3 + 2 | 4 814 / 2 178 | Pentágono: el plano oeste se parte; MVS en 8,6 min (+0,2 de fusión) |
+  | Densa completa (MVS 1000 px + geométrico) | 218 059 (27 007) | 3 + 1 | 5 137 / 1 758 | Cuadrilátero más limpio; MVS en 40,5 min |
+
+  Conclusión provisional: la nube dispersa da la estructura menos fiable. Una regularización de direcciones
+  (paredes casi ortogonales → ejes dominantes) y mejor cobertura de captura (opción B) probablemente pesan más que la
+  densidad de la nube; ninguna de las dos está implementada.
+- **Escaneo_3 y referencia del usuario** (habitación ≈ 12 × 12 pasos; alto 12 pasos de un lado y 10 del otro): la
+  estructura con nube dispersa no era fiel (paredes de 10,3 a 18,3; esquinas de 72° a 117°; la pared inferida quedaba a
+  la mitad). Se añadió la **alineación a ejes** como interruptor opcional de la app (`align_walls`, apagado por defecto;
+  ver `development-environment.md`): esquinas a 90° y relación 1,24 (1,08 con la nube densa). **No resuelve** el techo
+  inclinado: el modelo solo tiene techo plano (a la altura mayor), y es probable que `PLANES_IGNORED` sean sus dos mitades.
+- **Cierre abrupto de Open3D (intermitente, sin causa conocida):** 3 veces en ~15 ejecuciones de pruebas, siempre en el
+  mismo punto de `libOpen3D.so` y en un hilo de la librería; no se reproduce a demanda (8 + 6 + 5 ejecuciones limpias).
+  Si ocurre en el worker, el job queda `WORKER_INTERRUPTED` y se puede reintentar. Pendiente de capturar con el rastro
+  de Python completo.
+- **No verificado:** la calidad de los planos con la nube **dispersa** (modo `structure`) en escaneos reales; el
+  resultado en el visor y en el iPhone; el tiempo real de `structure`; la reconstrucción de habitaciones con
+  paredes inclinadas, columnas o huecos interiores (fuera de la envolvente); `PLANES_IGNORED` sigue ignorando
+  planos inclinados.
+
 ## Validación
 
 ```bash

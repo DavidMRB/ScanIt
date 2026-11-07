@@ -113,6 +113,60 @@ admite `true`/`false`/`1`/`0`, otro valor impide arrancar). El job termina con l
 y la geometría añade la advertencia `DENSE_CLOUD_NOT_AVAILABLE`. La calidad de la geometría con la nube
 dispersa no está evaluada.
 
+### Modos del modelo: estructura, detalle y ambos
+
+Cada escaneo se procesa en uno de tres modos (`parameters.model_mode` al crear el job; el servidor usa
+`SCANIT_MODEL_MODE`, por defecto `structure`). Contrato en `docs/contracts/api.md`.
+
+| Modo | Qué produce | MVS | Malla | Tiempo |
+|---|---|---|---|---|
+| `structure` (por defecto) | Habitación cerrada: suelo, techo y paredes | No (nube dispersa) | No | Solo SfM y geometría: unos minutos |
+| `detail` | Malla densa con muebles y objetos (puede dejar huecos en paredes lisas) | Sí | Sí | SfM + MVS: ~35-40 min con la RTX 3050 de 4 GB |
+| `both` | Las dos capas en el mismo GLB; el visor muestra primero la estructura | Sí | Sí | Igual que `detail` |
+
+`detail` y `both` necesitan un COLMAP con CUDA (ver abajo); sin él, esos jobs fallan con
+`MVS_CUDA_UNAVAILABLE`. La app pide el modo en la pantalla de revisión, antes de subir. El tiempo de
+`structure` no se ha medido en un escaneo real (el SfM de los escaneos de prueba tardó 3-4 min).
+
+La estructura sale de los planos que detecta RANSAC sobre la nube y se cierra calculando las
+intersecciones entre paredes vecinas; lo que no se observó (una pared, el techo) se infiere y se marca
+`inferred` (`docs/contracts/spatial-result.md`). Con la nube dispersa los planos pueden ser menos fiables
+que con la densa; no está evaluado con escaneos reales.
+
+### Alinear paredes (interruptor)
+
+La app tiene el interruptor **Alinear paredes (esquinas a 90°)** en la pantalla de revisión (apagado por defecto); viaja
+como `parameters.align_walls`. Probado sobre un escaneo real de una habitación aproximadamente cuadrada
+(12 × 12 pasos, medida a pasos por el usuario) con la nube dispersa: sin alinear, esquinas de 72° a 117° y paredes de
+10,3 a 18,3 (relación 1,78); alineando a ±20°, todas a 90° y relación 1,24 (con la nube densa, 1,08). Con ±30° la
+envolvente falló en ese escaneo (volvió al comportamiento sin cerrar), y colocar el lado inferido hasta donde acaba la
+nube (`shell_cap_from_cloud`) solo funciona junto con la alineación: queda desactivado. Los umbrales son
+`shell_orthogonalize_deg`, `shell_align_switch_deg` y `shell_cap_*` en `config.py`; no están calibrados con más escaneos.
+
+### MVS con CUDA mediante Docker
+
+Alternativa a desactivar el MVS: ejecutar **solo las etapas densas** (`image_undistorter`,
+`patch_match_stereo`, `stereo_fusion`) con una imagen Docker de COLMAP con CUDA, y dejar el SfM en el
+COLMAP local 3.12.6 (validado). `scripts/colmap-docker.sh` ejecuta `colmap` dentro de
+`colmap/colmap:latest` con `--gpus all`, monta solo el directorio de datos en la misma ruta y usa tu
+usuario. Se activa con `SCANIT_COLMAP_MVS_BINARY`:
+
+```bash
+SCANIT_COLMAP_MVS_BINARY="$PWD/scripts/colmap-docker.sh" SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
+```
+
+Requisitos: Docker Desktop con la integración de WSL activada y `docker run --gpus all ...` funcionando.
+Verificado el 2026-11-04 con un escaneo real (98 imágenes registradas, RTX 3050 de 4 GB): la imagen
+`latest` trae COLMAP 4.2.1 con CUDA 12.9.1; leyó el modelo del SfM escrito por la 3.12.6;
+PatchMatch (`max_image_size=1000`, `geom_consistency=true`) tardó 40,5 min con ~1,5 GB de VRAM y la
+fusión 0,4 min: 380 028 puntos densos frente a 8 900 de la nube dispersa.
+
+Limitaciones: la versión 4.2.1 renombró las opciones de SIFT (`--FeatureExtraction.*`), así que **no
+sirve para el SfM** del backend actual; solo para el MVS. No hay etiqueta 3.12 en Docker Hub. El tiempo
+límite por etapa (`colmap_stage_timeout_seconds`, 3600 s) deja poco margen sobre los 2430 s de
+PatchMatch. Si una etapa agota el tiempo, el cliente `docker` se detiene pero el contenedor podría
+seguir ejecutándose en segundo plano (no verificado): revisa `docker ps`.
+
 Nunca guardes las claves en el repositorio, en la app iOS ni en el visor. Mantén el
 acceso público del bucket desactivado. Pasos y comprobaciones pendientes con
 Cloudflare real en `docs/tasks/012b-r2-migration.md`. Sin verificar contra R2 real.

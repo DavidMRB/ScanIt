@@ -39,6 +39,7 @@ import open3d as o3d
 from .config import Settings
 from .pipeline_error import PipelineError
 from .scale import quaternion_to_rotation
+from .shell import ShellResult, WallLine, build_shell, snap_walls_to_axes
 
 _D = np.diag([1.0, -1.0, -1.0])
 _UP = np.array([0.0, 1.0, 0.0])
@@ -57,9 +58,11 @@ def load_sparse_points(txt_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return np.array(points).reshape(-1, 3), np.array(colors).reshape(-1, 3)
 
 
-def load_cloud(workspace: Path, settings: Settings) -> tuple[np.ndarray, np.ndarray, str, list[dict[str, str]]]:
-    """Nube densa de MVS si existe y es suficiente; si no, la dispersa del SfM,
-    con una advertencia explícita."""
+def load_cloud(workspace: Path, settings: Settings,
+               dense_expected: bool = True) -> tuple[np.ndarray, np.ndarray, str, list[dict[str, str]]]:
+    """Nube densa de MVS si existe y es suficiente; si no, la dispersa del SfM, con una advertencia
+    explícita. Con `dense_expected=False` (modo "estructura": no se ejecutó el MVS a propósito) la nube
+    dispersa es la esperada y no se avisa."""
     warnings: list[dict[str, str]] = []
     fused = workspace / "dense" / "fused.ply"
     if fused.is_file():
@@ -69,7 +72,7 @@ def load_cloud(workspace: Path, settings: Settings) -> tuple[np.ndarray, np.ndar
             return np.asarray(pcd.points), colors, "dense", warnings
         warnings.append({"code": "DENSE_CLOUD_TOO_SMALL",
                          "message": f"fused.ply tiene {len(pcd.points)} puntos; se usa la nube dispersa."})
-    else:
+    elif dense_expected:
         warnings.append({"code": "DENSE_CLOUD_NOT_AVAILABLE",
                          "message": "No hay reconstrucción densa (MVS omitido o no disponible); "
                                     "se usa la nube dispersa del SfM."})
@@ -236,7 +239,10 @@ def _vertices_hull(hull: np.ndarray, y: float, upward: bool) -> list[list[float]
 
 def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[str, Any]],
                      frames: list[dict[str, Any]], scale_factor: float | None, settings: Settings,
-                     source: str = "dense", warnings: list[dict[str, str]] | None = None) -> GeometryResult:
+                     source: str = "dense", warnings: list[dict[str, str]] | None = None,
+                     build_mesh: bool | None = None) -> GeometryResult:
+    """`build_mesh` (por defecto `settings.geometry_build_mesh`) controla la malla de Poisson: el modo
+    "estructura" no la necesita."""
     warnings = list(warnings or [])
     if len(points) < settings.geometry_min_points:
         raise PipelineError("POINT_CLOUD_TOO_SMALL",
@@ -298,12 +304,26 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
 
     floor_y = float(floor.centroid[1]) if floor else float(np.percentile(cloud[:, 1], 1))
     ceiling_y = float(ceiling.centroid[1]) if ceiling else None
+    floor_inferred, ceiling_inferred = floor is None, False
+    if settings.shell_enabled and ceiling_y is None:
+        top = float(np.percentile(cloud[:, 1], settings.ceiling_infer_percentile))
+        if top - floor_y >= settings.min_room_height_ratio * diag:
+            ceiling_y, ceiling_inferred = top, True
+            warnings.append({"code": "CEILING_INFERRED",
+                             "message": "No se detectó el techo; se infiere a la altura máxima de la nube."})
 
     # 4. Paredes: normal hacia el lado de la cámara más cercana (el interior,
     # también en habitaciones cóncavas), ordenadas por orientación.
+    floor_ceiling = [p.points for p in (floor, ceiling) if p is not None]
+    side_points = np.vstack(floor_ceiling) if floor_ceiling else None
     for wall in walls:
-        nearest = cameras[np.argmin(np.linalg.norm(cameras - wall.centroid, axis=1))]
-        if wall.normal @ (nearest - wall.centroid) < 0:
+        # Suelo y techo solo existen dentro de la habitación: su lado de la pared es el interior (también
+        # en habitaciones cóncavas). Sin votos claros se usa la cámara más cercana.
+        vote = _interior_side(wall, side_points, diag, settings)
+        if vote is None:
+            nearest = cameras[np.argmin(np.linalg.norm(cameras - wall.centroid, axis=1))]
+            vote = 1 if wall.normal @ (nearest - wall.centroid) >= 0 else -1
+        if vote < 0:
             wall.normal = -wall.normal
     walls.sort(key=lambda w: (np.degrees(np.arctan2(w.normal[2], w.normal[0])) % 360, w.d))
     extents = []
@@ -313,6 +333,139 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
                                                  100 - settings.plane_extent_percentile])
         extents.append((u, float(lo), float(hi)))
 
+    shell: ShellResult | None = None
+    shell_alignment = None
+    if settings.shell_enabled:
+        lines = [WallLine(np.array([w.normal[0], w.normal[2]]), float(w.d), extents[i][1], extents[i][2],
+                          len(w.points), i) for i, w in enumerate(walls)]
+        lines, alignment = snap_walls_to_axes(lines, settings)
+        shell = build_shell(lines, diag, settings, cloud[:, [0, 2]])
+        if shell is None:
+            warnings.append({"code": "SHELL_NOT_BUILT",
+                             "message": f"No se pudo cerrar la habitación: se necesitan al menos "
+                                        f"{settings.shell_min_walls} paredes útiles que se puedan unir."})
+        else:
+            warnings.extend(shell.warnings)
+            shell_alignment = alignment
+            if alignment and alignment["snapped"]:
+                warnings.append({"code": "WALLS_ALIGNED",
+                                 "message": f"{len(alignment['snapped'])} pared(es) se enderezaron a los ejes de la "
+                                            f"habitación (tolerancia {settings.shell_orthogonalize_deg:g}°): la forma "
+                                            "es una versión regularizada de lo observado."})
+    if shell is not None:
+        top_fallback = float(np.percentile(cloud[:, 1], 99))
+        built = _shell_surfaces(shell, floor_y, ceiling_y, top_fallback, floor_inferred, ceiling_inferred)
+    else:
+        built = _legacy_surfaces(walls, extents, floor, ceiling, floor_y, ceiling_y, cloud, diag, settings)
+    surfaces, points_out, segments = built["surfaces"], built["measurement_points"], built["segments"]
+    wall_lengths, corners, wall_normals = built["wall_lengths"], built["corners"], built["wall_normals"]
+
+    # 6. Agrupación de paredes por orientación (módulo 180°).
+    groups: list[dict[str, Any]] = []
+    for wall_id, normal in wall_normals:
+        yaw = float(np.degrees(np.arctan2(normal[1], normal[0])) % 180)
+        for group in groups:
+            delta = abs(yaw - group["yaw_deg"])
+            if min(delta, 180 - delta) <= settings.plane_merge_angle_deg:
+                group["surface_ids"].append(wall_id)
+                break
+        else:
+            groups.append({"yaw_deg": yaw, "surface_ids": [wall_id]})
+
+    # 7. Recorte a la envolvente de las superficies (descarta atípicos lejanos) y
+    # malla (Poisson) sobre la nube orientada hacia el interior. Sin al menos 3
+    # paredes la envolvente no es fiable y no se recorta.
+    surface_vertices = np.array([v for s in surfaces for v in s["vertices"]])
+    if shell is not None or len(walls) >= 3:
+        margin = settings.crop_margin_ratio * diag
+        keep = np.where(np.all((cloud >= surface_vertices.min(axis=0) - margin)
+                               & (cloud <= surface_vertices.max(axis=0) + margin), axis=1))[0]
+        pcd = pcd.select_by_index(keep)
+        cloud = np.asarray(pcd.points)
+        env_min, env_max = surface_vertices.min(axis=0), surface_vertices.max(axis=0)
+    else:
+        env_min, env_max = cloud.min(axis=0), cloud.max(axis=0)
+    mesh = None
+    if settings.geometry_build_mesh if build_mesh is None else build_mesh:
+        mesh = _build_mesh(pcd, cameras, diag, settings)
+
+    # 8. Traslación al origen: suelo en y = 0, mínimo de x y z en 0.
+    offset = np.array([env_min[0], floor_y, env_min[2]])
+
+    def shift(p) -> list[float]:
+        return [float(p[k] - offset[k]) for k in range(3)]
+
+    for surface in surfaces:
+        surface["vertices"] = [shift(v) for v in surface["vertices"]]
+    for item in points_out:
+        item["position"] = shift(item["position"])
+    for seg in segments:
+        seg["start"], seg["end"] = shift(seg["start"]), shift(seg["end"])
+    pcd.translate(-offset)
+    if mesh is not None:
+        mesh.translate(-offset)
+    bounds_min, bounds_max = env_min - offset, env_max - offset
+
+    unit = "m" if scale_factor else "arbitrary_unit"
+    if not scale_factor:
+        warnings.append({"code": "UNSCALED_GEOMETRY",
+                         "message": "No hay escala: las unidades son arbitrarias, no metros."})
+    spatial = {
+        "schema_version": "1.0",
+        "coordinate_system": {"name": "scanit-right-handed-y-up", "unit": unit, "origin": "reconstruction_origin",
+                              "source_conversion": "arkit_colmap_opencv_open3d_to_scanit"},
+        "surfaces": surfaces, "segments": segments, "measurement_points": points_out,
+        "bounds": {"min": bounds_min.tolist(), "max": bounds_max.tolist()},
+    }
+    dimensions = {
+        "unit": unit,
+        "room_height": None if ceiling_y is None else float(ceiling_y - floor_y),
+        "wall_lengths": wall_lengths,
+        "wall_groups": groups,
+    }
+    quality = {
+        "cloud_source": source, "input_points": int(len(points)), "points_after_cleaning": int(len(cloud)),
+        "outliers_removed": int(before - after_outliers),
+        "robust_diagonal": diag, "gravity_spread": spread,
+        "plane_inlier_counts": {"floor": None if floor is None else int(len(floor.points)),
+                                "ceiling": None if ceiling is None else int(len(ceiling.points)),
+                                "walls": [int(len(w.points)) for w in walls]},
+        "corner_count": len(corners),
+        "shell": None if shell is None else {
+            "walls_detected": sum(1 for e in shell.edges if not e.inferred),
+            "walls_inferred": sum(1 for e in shell.edges if e.inferred),
+            "walls_merged": len(shell.merged), "walls_not_in_shell": len(shell.unused),
+            "floor_inferred": floor_inferred, "ceiling_inferred": ceiling_inferred, "alignment": shell_alignment},
+    }
+    transform = {"gravity_rotation_colmap_to_scanit": g.tolist(), "scale_factor": factor,
+                 "scale_applied": bool(scale_factor), "translation": (-offset).tolist(),
+                 "formula": "p_scanit = scale_factor * G @ p_colmap + translation"}
+    return GeometryResult(spatial, dimensions, quality, transform, warnings, pcd, mesh)
+
+
+def _interior_side(wall: Plane, side_points: np.ndarray | None, diag: float, settings: Settings) -> int | None:
+    """+1 si el interior está del lado de `wall.normal`, -1 si del opuesto y `None` si no hay una mayoría
+    clara de puntos de suelo/techo junto a la pared."""
+    if side_points is None:
+        return None
+    u = np.cross(_UP, wall.normal)
+    lo, hi = np.percentile(wall.points @ u, [settings.plane_extent_percentile, 100 - settings.plane_extent_percentile])
+    along = side_points @ u                       # misma referencia que `lo` y `hi`
+    distance = (side_points - wall.centroid) @ wall.normal
+    near = (along >= lo) & (along <= hi) & (np.abs(distance) <= settings.shell_side_vote_ratio * diag)
+    if int(near.sum()) < settings.shell_side_vote_min_points:
+        return None
+    positive = float((distance[near] > 0).mean())
+    if positive >= settings.shell_side_vote_majority:
+        return 1
+    if positive <= 1 - settings.shell_side_vote_majority:
+        return -1
+    return None
+
+
+def _legacy_surfaces(walls, extents, floor, ceiling, floor_y, ceiling_y, cloud, diag, settings) -> dict[str, Any]:
+    """Superficies sin cerrar la habitación (`shell_enabled = False` o paredes insuficientes): cada
+    pared mide lo observado y las esquinas son las intersecciones que caen dentro de las extensiones."""
     def wall_point(i: int, u_value: float, y: float) -> list[float]:
         u, _, _ = extents[i]
         c = walls[i].centroid
@@ -381,83 +534,78 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
                          "start": wall_point(i, lo_u, floor_y), "end": wall_point(i, hi_u, floor_y),
                          "endpoints": endpoints})
         wall_lengths.append({"surface_id": f"wall-{i + 1}", "length": float(hi_u - lo_u), "endpoints": endpoints})
+    return {"surfaces": surfaces, "measurement_points": points_out, "segments": segments,
+            "wall_lengths": wall_lengths, "corners": corners,
+            "wall_normals": [(f"wall-{i + 1}", np.array([w.normal[0], w.normal[2]])) for i, w in enumerate(walls)]}
 
-    # 6. Agrupación de paredes por orientación (módulo 180°).
-    groups: list[dict[str, Any]] = []
-    for i, wall in enumerate(walls):
-        yaw = float(np.degrees(np.arctan2(wall.normal[2], wall.normal[0])) % 180)
-        for group in groups:
-            delta = abs(yaw - group["yaw_deg"])
-            if min(delta, 180 - delta) <= settings.plane_merge_angle_deg:
-                group["surface_ids"].append(f"wall-{i + 1}")
-                break
-        else:
-            groups.append({"yaw_deg": yaw, "surface_ids": [f"wall-{i + 1}"]})
 
-    # 7. Recorte a la envolvente de las superficies (descarta atípicos lejanos) y
-    # malla (Poisson) sobre la nube orientada hacia el interior. Sin al menos 3
-    # paredes la envolvente no es fiable y no se recorta.
-    surface_vertices = np.array([v for s in surfaces for v in s["vertices"]])
-    if len(walls) >= 3:
-        margin = settings.crop_margin_ratio * diag
-        keep = np.where(np.all((cloud >= surface_vertices.min(axis=0) - margin)
-                               & (cloud <= surface_vertices.max(axis=0) + margin), axis=1))[0]
-        pcd = pcd.select_by_index(keep)
-        cloud = np.asarray(pcd.points)
-        env_min, env_max = surface_vertices.min(axis=0), surface_vertices.max(axis=0)
-    else:
-        env_min, env_max = cloud.min(axis=0), cloud.max(axis=0)
-    mesh = None
-    if settings.geometry_build_mesh:
-        mesh = _build_mesh(pcd, cameras, diag, settings)
+def _shell_surfaces(shell: ShellResult, floor_y: float, ceiling_y: float | None, top_fallback: float,
+                    floor_inferred: bool, ceiling_inferred: bool) -> dict[str, Any]:
+    """Superficies de la habitación cerrada: suelo y techo con la forma del polígono y una pared por
+    lado. Lo no observado lleva `inferred: true`."""
+    vertices, edges = shell.vertices, shell.edges
+    count = len(vertices)
+    # Mismos identificadores que antes: paredes ordenadas por orientación de su normal.
+    order = sorted(range(count), key=lambda e: (float(np.degrees(np.arctan2(edges[e].n[1], edges[e].n[0])) % 360),
+                                                edges[e].d))
+    ids = {edge: f"wall-{position + 1}" for position, edge in enumerate(order)}
+    y_top = ceiling_y if ceiling_y is not None else top_fallback
 
-    # 8. Traslación al origen: suelo en y = 0, mínimo de x y z en 0.
-    offset = np.array([env_min[0], floor_y, env_min[2]])
+    def ring(y: float) -> list[list[float]]:
+        return [[float(x), y, float(z)] for x, z in vertices]
 
-    def shift(p) -> list[float]:
-        return [float(p[k] - offset[k]) for k in range(3)]
+    surfaces: list[dict[str, Any]] = []
+    # El polígono es antihorario en (x, z): como anillo da normal -y (techo); el suelo, invertido.
+    floor_surface = {"id": "floor-1", "kind": "floor", "vertices": ring(floor_y)[::-1], "normal": [0.0, 1.0, 0.0]}
+    if floor_inferred:
+        floor_surface["inferred"] = True
+    surfaces.append(floor_surface)
+    if ceiling_y is not None:
+        ceiling_surface = {"id": "ceiling-1", "kind": "ceiling", "vertices": ring(ceiling_y),
+                           "normal": [0.0, -1.0, 0.0]}
+        if ceiling_inferred:
+            ceiling_surface["inferred"] = True
+        surfaces.append(ceiling_surface)
 
-    for surface in surfaces:
-        surface["vertices"] = [shift(v) for v in surface["vertices"]]
-    for item in points_out:
-        item["position"] = shift(item["position"])
-    for seg in segments:
-        seg["start"], seg["end"] = shift(seg["start"]), shift(seg["end"])
-    pcd.translate(-offset)
-    if mesh is not None:
-        mesh.translate(-offset)
-    bounds_min, bounds_max = env_min - offset, env_max - offset
+    def approximate(edge: int) -> bool:
+        """Longitud aproximada: lado inferido o con un extremo en un lado inferido."""
+        return edges[edge].inferred or edges[(edge - 1) % count].inferred or edges[(edge + 1) % count].inferred
 
-    unit = "m" if scale_factor else "arbitrary_unit"
-    if not scale_factor:
-        warnings.append({"code": "UNSCALED_GEOMETRY",
-                         "message": "No hay escala: las unidades son arbitrarias, no metros."})
-    spatial = {
-        "schema_version": "1.0",
-        "coordinate_system": {"name": "scanit-right-handed-y-up", "unit": unit, "origin": "reconstruction_origin",
-                              "source_conversion": "arkit_colmap_opencv_open3d_to_scanit"},
-        "surfaces": surfaces, "segments": segments, "measurement_points": points_out,
-        "bounds": {"min": bounds_min.tolist(), "max": bounds_max.tolist()},
-    }
-    dimensions = {
-        "unit": unit,
-        "room_height": None if ceiling_y is None else float(ceiling_y - floor_y),
-        "wall_lengths": wall_lengths,
-        "wall_groups": groups,
-    }
-    quality = {
-        "cloud_source": source, "input_points": int(len(points)), "points_after_cleaning": int(len(cloud)),
-        "outliers_removed": int(before - after_outliers),
-        "robust_diagonal": diag, "gravity_spread": spread,
-        "plane_inlier_counts": {"floor": None if floor is None else int(len(floor.points)),
-                                "ceiling": None if ceiling is None else int(len(ceiling.points)),
-                                "walls": [int(len(w.points)) for w in walls]},
-        "corner_count": len(corners),
-    }
-    transform = {"gravity_rotation_colmap_to_scanit": g.tolist(), "scale_factor": factor,
-                 "scale_applied": bool(scale_factor), "translation": (-offset).tolist(),
-                 "formula": "p_scanit = scale_factor * G @ p_colmap + translation"}
-    return GeometryResult(spatial, dimensions, quality, transform, warnings, pcd, mesh)
+    wall_lengths: list[dict[str, Any]] = []
+    segments: list[dict[str, Any]] = []
+    for edge in order:
+        a, b = vertices[edge], vertices[(edge + 1) % count]
+        wall = {"id": ids[edge], "kind": "wall",
+                "vertices": [[float(a[0]), floor_y, float(a[1])], [float(b[0]), floor_y, float(b[1])],
+                             [float(b[0]), y_top, float(b[1])], [float(a[0]), y_top, float(a[1])]],
+                "normal": [float(edges[edge].n[0]), 0.0, float(edges[edge].n[1])]}
+        if edges[edge].inferred:
+            wall["inferred"] = True
+        surfaces.append(wall)
+
+    corners = [{"x": float(vertices[e][0]), "z": float(vertices[e][1]), "walls": [ids[(e - 1) % count], ids[e]]}
+               for e in range(count)]
+    points_out: list[dict[str, Any]] = []
+    for n, corner in enumerate(corners, start=1):
+        points_out.append({"id": f"corner-{n}-floor", "kind": "corner",
+                           "position": [corner["x"], floor_y, corner["z"]], "surface_ids": corner["walls"]})
+        if ceiling_y is not None:
+            points_out.append({"id": f"corner-{n}-ceiling", "kind": "corner",
+                               "position": [corner["x"], ceiling_y, corner["z"]], "surface_ids": corner["walls"]})
+            segments.append({"id": f"edge-{n}", "kind": "vertical_edge",
+                             "start": [corner["x"], floor_y, corner["z"]],
+                             "end": [corner["x"], ceiling_y, corner["z"]], "surface_ids": corner["walls"]})
+    for edge in order:
+        a, b = vertices[edge], vertices[(edge + 1) % count]
+        endpoints = "inferred" if approximate(edge) else "corners"
+        segments.append({"id": f"{ids[edge]}-base", "kind": "wall_base", "surface_ids": [ids[edge]],
+                         "start": [float(a[0]), floor_y, float(a[1])], "end": [float(b[0]), floor_y, float(b[1])],
+                         "endpoints": endpoints})
+        wall_lengths.append({"surface_id": ids[edge], "length": float(np.linalg.norm(b - a)),
+                             "endpoints": endpoints})
+    return {"surfaces": surfaces, "measurement_points": points_out, "segments": segments,
+            "wall_lengths": wall_lengths, "corners": corners,
+            "wall_normals": [(ids[e], edges[e].n) for e in order]}
 
 
 def _build_mesh(pcd: "o3d.geometry.PointCloud", cameras: np.ndarray, diag: float, settings: Settings):

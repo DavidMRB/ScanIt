@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 
 from scanit.app import create_app
 from scanit.config import Settings
-from scanit.export import (assemble_result, conversion_artifacts, export_glb, glb_extras, read_glb_document,
-                           sha256_of, write_glb)
+from scanit.export import (assemble_result, conversion_artifacts, export_glb, glb_extras, model_info,
+                           read_glb_document, sha256_of, structure_layer, write_glb)
 from scanit.measurements import build_measurements
 from scanit.pipeline_error import PipelineError
 from scanit.statuses import CalibrationStatus as C
@@ -92,6 +92,106 @@ def test_export_of_real_geometry_preserves_scale_and_orientation(rect_result, tm
     assert (meta["unit"], meta["scale_source"], meta["metric_status"]) == ("m", "aruco_scan", "validated")
     assert meta["coordinate_system"]["gltf_conversion"] == "identity" and meta["coordinate_system"]["up_axis"] == "+y"
     assert meta["scale_applied"] is True and meta["scale_factor"] == pytest.approx(1 / 0.37)
+
+
+# --- Capas: estructura y detalle --------------------------------------------------
+
+def _extras(rect_result, mode):  # noqa: F811
+    return glb_extras("scan-x", "job-x", "m", {"scale_source": "aruco_scan", "calibration_status": "VALIDATED",
+                                               "metric_status": "validated"}, "sparse", rect_result.transform, mode)
+
+
+def _node_primitive(document, binary, name):
+    node = next(n for n in document["nodes"] if n["name"] == name)
+    primitive = document["meshes"][node["mesh"]]["primitives"][0]
+    positions = accessor_array(document, binary, primitive["attributes"]["POSITION"])
+    triangles = accessor_array(document, binary, primitive["indices"]).reshape(-1, 3)
+    return primitive, positions, triangles
+
+
+def test_structure_layer_is_a_closed_room_seen_from_the_inside(rect_result):  # noqa: F811
+    layer = structure_layer(rect_result.spatial_result)
+    assert layer.name == "structure" and layer.double_sided is False
+    surfaces = rect_result.spatial_result["surfaces"]
+    # Un cuarto cerrado: 4 paredes (2 triángulos) + suelo y techo (2 triángulos cada uno, un cuadrilátero).
+    assert len(layer.triangles) == 4 * 2 + 2 + 2
+    # Cada triángulo gira en el sentido de la normal de su superficie (la cara frontal mira al interior).
+    triangle_normals = []
+    for a, b, c in layer.triangles:
+        n = np.cross(layer.positions[b] - layer.positions[a], layer.positions[c] - layer.positions[a])
+        triangle_normals.append(n / np.linalg.norm(n))
+    declared = layer.normals[layer.triangles[:, 0]]
+    assert np.all(np.einsum("ij,ij->i", np.array(triangle_normals), declared) > 0.99)
+    # Y esa normal apunta hacia el centro de la habitación.
+    centre = np.mean([v for s in surfaces for v in s["vertices"]], axis=0)
+    for tri, normal in zip(layer.triangles, declared):
+        assert np.dot(normal, centre - layer.positions[tri[0]]) > 0
+
+
+def test_structure_layer_triangulates_a_concave_floor():
+    l_floor = [[0, 0, 0], [4, 0, 0], [4, 0, 2], [2, 0, 2], [2, 0, 5], [0, 0, 5]]
+    spatial = {"surfaces": [
+        {"id": "floor-1", "kind": "floor", "vertices": l_floor[::-1], "normal": [0, 1, 0]},
+        {"id": "ceiling-1", "kind": "ceiling", "vertices": [[x, 2.5, z] for x, _, z in l_floor], "normal": [0, -1, 0]}]}
+    layer = structure_layer(spatial)
+    areas = []
+    for a, b, c in layer.triangles[:4]:                         # suelo: 6 vértices → 4 triángulos
+        n = np.cross(layer.positions[b] - layer.positions[a], layer.positions[c] - layer.positions[a])
+        assert n[1] > 0                                          # mira hacia +y
+        areas.append(0.5 * np.linalg.norm(n))
+    assert sum(areas) == pytest.approx(14)                       # área de la L, sin cubrir la muesca
+
+
+def test_structure_layer_needs_surfaces():
+    with pytest.raises(PipelineError) as exc:
+        structure_layer({"surfaces": []})
+    assert exc.value.error_code == "STRUCTURE_NOT_AVAILABLE"
+
+
+@pytest.mark.parametrize("mode,names", [("structure", ["structure"]), ("detail", ["detail"]),
+                                        ("both", ["structure", "detail"])])
+def test_export_modes_write_one_node_per_layer(rect_result, tmp_path, mode, names):  # noqa: F811
+    path = tmp_path / f"{mode}.glb"
+    summary = export_glb(path, rect_result, _extras(rect_result, mode), mode)
+    document, binary = read_glb_document(path)
+    assert [n["name"] for n in document["nodes"]] == names
+    assert document["scenes"][0]["nodes"] == list(range(len(names)))
+    assert [layer["name"] for layer in summary["layers"]] == names and summary["mode"] == mode
+    extras = document["asset"]["extras"]
+    assert (extras["model_mode"], extras["layers"], extras["default_layer"]) == (mode, names, names[0])
+    for name in names:
+        primitive, positions, triangles = _node_primitive(document, binary, name)
+        assert primitive["mode"] == 4 and len(triangles) > 0
+        # Todas las capas comparten sistema y unidades: suelo en y ≈ 0, techo en y ≈ 2,5.
+        assert positions[:, 1].min() == pytest.approx(0, abs=0.1) and positions[:, 1].max() == pytest.approx(2.5, abs=0.2)
+    if "structure" in names:
+        structure = next(n for n in document["nodes"] if n["name"] == "structure")
+        index = document["meshes"][structure["mesh"]]["primitives"][0]["material"]
+        assert document["materials"][index]["doubleSided"] is False
+    if "detail" in names:
+        detail = next(n for n in document["nodes"] if n["name"] == "detail")
+        assert document["materials"][document["meshes"][detail["mesh"]]["primitives"][0]["material"]]["doubleSided"]
+
+
+def test_detail_mode_keeps_the_single_double_sided_material(rect_result, tmp_path):  # noqa: F811
+    path = tmp_path / "detail.glb"
+    export_glb(path, rect_result, _extras(rect_result, "detail"), "detail")
+    document, _ = read_glb_document(path)
+    assert len(document["materials"]) == 1 and document["materials"][0]["doubleSided"] is True
+
+
+def test_unknown_mode_is_an_explicit_error(rect_result, tmp_path):  # noqa: F811
+    with pytest.raises(PipelineError) as exc:
+        export_glb(tmp_path / "x.glb", rect_result, {}, "todo")
+    assert exc.value.error_code == "INVALID_MODEL_MODE"
+
+
+def test_model_info_reports_mode_and_layers(tmp_path):
+    glb = tmp_path / "m.glb"
+    glb.write_bytes(b"glTF")
+    assert "mode" not in model_info("scan-x", glb)                      # resultados anteriores: sin cambios
+    assert model_info("scan-x", glb, "both")["layers"] == ["structure", "detail"]
+    assert model_info("scan-x", glb, "structure")["mode"] == "structure"
 
 
 # --- result.json -----------------------------------------------------------------

@@ -84,6 +84,24 @@ SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
   terminal nueva o ejecuta `source ~/.bashrc`. Sin R2 los escaneos quedan `NOT_PUBLISHED`.
 - Si falta el permiso de ejecución: `chmod +x scripts/run-backend.sh`.
 
+### Modos del modelo (estructura / detalle / ambos)
+
+Desde la app, en la pantalla de revisión, antes de "Subir y procesar", eliges el modelo 3D:
+
+| Modo | Qué obtienes | Cuánto tarda |
+|---|---|---|
+| **Estructura** (por defecto) | Habitación cerrada: suelo, techo y paredes | El más rápido: no usa MVS ni Docker |
+| **Detalle** | Malla densa con muebles y objetos | Mucho más: ~40 min extra con MVS en Docker |
+| **Ambos** | Las dos capas; el visor muestra primero la estructura y puedes cambiar | Igual que Detalle |
+
+Debajo del selector está el interruptor **Alinear paredes (esquinas a 90°)** (apagado por defecto): endereza las
+paredes casi perpendiculares para que una habitación rectangular salga como rectángulo. Si tu habitación no es
+rectangular, déjalo apagado. Una pared muy inclinada (más de 20°) no se toca.
+
+Con **Estructura** no necesitas Docker ni CUDA. **Detalle** y **Ambos** solo funcionan si el backend se arranca
+con el MVS (ver más abajo). En el visor, si el modelo trae las dos capas aparece **Estructura | Detalle | Ambos**
+en la barra de botones.
+
 **Sin CUDA (tu caso actual):** tu COLMAP no tiene CUDA y el MVS falla con
 `MVS_CUDA_UNAVAILABLE`. Arranca el backend con el MVS desactivado:
 
@@ -93,6 +111,19 @@ SCANIT_MVS_ENABLED=false SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
 
 El job termina con la nube dispersa del SfM y el resultado trae la advertencia
 `DENSE_CLOUD_NOT_AVAILABLE`. Cuando tengas una build de COLMAP con CUDA, quita la variable.
+
+**Con CUDA mediante Docker (nube densa, mejor modelo):** necesitas Docker Desktop abierto, con la
+integración de WSL activada (Settings → Resources → WSL integration → Ubuntu). Solo el MVS usa Docker;
+el SfM sigue en tu COLMAP local:
+
+```bash
+cd ~/ScanIt
+SCANIT_COLMAP_MVS_BINARY="$PWD/scripts/colmap-docker.sh" SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
+```
+
+El MVS tarda unos **40 minutos** con ~100 imágenes (GPU al 100 %, ~86 °C): no uses la GPU para otra cosa
+mientras tanto. Primera vez: `docker pull colmap/colmap:latest` (9 GB). No pongas `SCANIT_MVS_ENABLED=false`
+a la vez.
 
 Comprobar que responde:
 
@@ -267,6 +298,7 @@ conocido, no relacionado con el código).
 | Script `.ps1` "no está firmado digitalmente" | Política de ejecución | `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force` |
 | "Probar conexión" falla pero Safari sí carga | Permiso de red local de iOS | Ajustes → ScanIt → Red local |
 | "responde, pero no es el backend de ScanIt" | IP o puerto equivocado | Revisar la IP con `ipconfig` y el puerto `8000` |
+| Job falla con `COLMAP_BANNER_UNRECOGNIZED` y `permission denied ... docker.sock` | La terminal donde corre el backend se abrió antes de que tu usuario entrara en el grupo `docker` | Cierra esa terminal y abre una nueva (comprueba con `id` que aparece `docker`) |
 | Escaneos `NOT_PUBLISHED` | Variables R2 sin cargar | Terminal WSL nueva; `env | grep SCANIT_R2` |
 | La IP en la app dejó de funcionar | Cambió la IP del PC o de red | Secc. 5 |
 

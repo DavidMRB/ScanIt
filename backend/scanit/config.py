@@ -10,6 +10,11 @@ from pathlib import Path
 _BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
+# Modo del modelo de un escaneo (parámetro de job `model_mode`): "structure" (habitación cerrada: suelo, techo
+# y paredes; rápido y sin MVS), "detail" (malla densa; requiere MVS) o "both" (ambas capas; el más lento).
+MODEL_MODES = ("structure", "detail", "both")
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = _BACKEND_DIR / "data"
@@ -80,6 +85,26 @@ class Settings:
     corner_extent_tolerance_ratio: float = 0.05
     crop_margin_ratio: float = 0.05              # margen del recorte a la envolvente de las superficies
     geometry_build_mesh: bool = True
+
+    # Envolvente cerrada de la habitación ("estructura"): las paredes se cortan en las esquinas por
+    # intersección de planos y lo que no se observó se infiere y se marca `inferred` (ver shell.py).
+    # Supuestos iniciales, sin calibrar con escaneos reales.
+    shell_enabled: bool = True
+    shell_min_walls: int = 3                      # paredes útiles mínimas para cerrar la habitación
+    shell_duplicate_angle_deg: float = 10.0       # paredes casi paralelas con la misma orientación...
+    shell_duplicate_overlap_ratio: float = 0.5    # ...cuyas extensiones se solapan al menos esto: la misma pared
+    shell_corner_gap_ratio: float = 0.25          # distancia máxima extremo de pared–esquina (× diagonal)
+    shell_parallel_angle_deg: float = 15.0        # paredes opuestas: el lado que falta se cierra en perpendicular
+    ceiling_infer_percentile: float = 99.0        # techo inferido si no se detectó: percentil de y de la nube
+    shell_cap_from_cloud: bool = False            # lado inferido: llevarlo hasta donde acaba la nube (no a mitad de las paredes)
+    shell_cap_percentile: float = 98.0            # percentil de la nube (a lo largo de la pared) donde se coloca
+    shell_orthogonalize_deg: float = 0.0          # >0: paredes a menos de estos grados de los ejes dominantes
+                                                  # (múltiplos de 90°) se enderezan; 0 desactiva (valor del servidor)
+    shell_align_switch_deg: float = 20.0          # tolerancia cuando el job pide `align_walls = true` (interruptor)
+    shell_side_vote_ratio: float = 0.15           # orientación de las paredes: puntos de suelo/techo a esta
+    shell_side_vote_min_points: int = 30          # distancia (× diagonal), con al menos estos puntos
+    shell_side_vote_majority: float = 0.75        # y esta proporción en un lado; si no, la cámara más cercana
+    default_model_mode: str = "structure"         # "structure" | "detail" | "both"
     normal_radius_ratio: float = 0.03
     normal_max_neighbors: int = 30
     poisson_depth: int = 8
@@ -88,6 +113,9 @@ class Settings:
     # COLMAP (Task 008). Perfil inicial conservador para 4 GB de VRAM. La build
     # instalada es "without CUDA": MVS exige una build con CUDA (ver MVS_CUDA_UNAVAILABLE).
     colmap_binary: str = "colmap"
+    # Ejecutable solo para las etapas densas (MVS). Vacío: usa `colmap_binary`. Permite un COLMAP
+    # con CUDA (p. ej. scripts/colmap-docker.sh) sin cambiar el del SfM.
+    colmap_mvs_binary: str = ""
     colmap_use_gpu: bool = False        # SIFT/matching en GPU; requiere build con CUDA
     colmap_gpu_index: int = 0
     colmap_num_threads: int = -1
@@ -138,7 +166,8 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         """`SCANIT_DATA_DIR` cambia el directorio de datos. `SCANIT_MVS_ENABLED`
-        (`true`/`false`) activa o desactiva el MVS de COLMAP. El host/puerto se
+        (`true`/`false`) activa o desactiva el MVS de COLMAP. `SCANIT_COLMAP_BINARY` cambia el
+        ejecutable de COLMAP y `SCANIT_COLMAP_MVS_BINARY` el de las etapas densas (p. ej. `scripts/colmap-docker.sh`). El host/puerto se
         fijan al lanzar uvicorn; nunca se expone a Internet. La configuración de
         R2 se lee de variables de entorno (ver los campos `r2_*`)."""
         overrides: dict[str, object] = {}
@@ -149,6 +178,14 @@ class Settings:
                                      ("r2_secret_access_key", "SCANIT_R2_SECRET_ACCESS_KEY")):
             if value := os.environ.get(variable, "").strip():
                 overrides[field_name] = value
+        if binary := os.environ.get("SCANIT_COLMAP_BINARY", "").strip():
+            overrides["colmap_binary"] = binary
+        if mvs_binary := os.environ.get("SCANIT_COLMAP_MVS_BINARY", "").strip():
+            overrides["colmap_mvs_binary"] = mvs_binary
+        if mode := os.environ.get("SCANIT_MODEL_MODE", "").strip():
+            if mode not in MODEL_MODES:
+                raise ValueError(f"SCANIT_MODEL_MODE debe ser uno de {MODEL_MODES} (recibido: {mode!r}).")
+            overrides["default_model_mode"] = mode
         if mvs := os.environ.get("SCANIT_MVS_ENABLED", "").strip():
             flags = {"true": True, "1": True, "false": False, "0": False}
             if mvs.lower() not in flags:

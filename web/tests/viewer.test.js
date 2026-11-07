@@ -41,6 +41,70 @@ describe('GLB del backend', () => {
   });
 });
 
+describe('capas del modelo (modo estructura / detalle)', () => {
+  async function layered() {
+    const { viewer } = makeViewer();
+    const { scene, asset } = await parseGlb(fixtureBytes('room-layers.glb'));
+    viewer.setModel(scene);
+    return { viewer, scene, asset };
+  }
+
+  it('el GLB del backend trae un nodo por capa y la estructura va primero', async () => {
+    const { scene, asset } = await layered();
+    expect(scene.children.map((c) => c.name)).toEqual(['structure', 'detail']);
+    expect(asset.extras).toMatchObject({ model_mode: 'both', layers: ['structure', 'detail'], default_layer: 'structure' });
+  });
+
+  it('la vista inicial es solo la estructura: la capa de detalle está oculta y no cuenta en las estadísticas', async () => {
+    const { viewer, scene } = await layered();
+    expect(viewer.hasLayers()).toBe(true);
+    expect(viewer.layerView).toBe('structure');
+    expect(scene.getObjectByName('structure').visible).toBe(true);
+    expect(scene.getObjectByName('detail').visible).toBe(false);
+    expect(viewer.stats).toMatchObject({ primitive: 'mesh', triangles: 12 });   // 4 paredes + suelo + techo
+  });
+
+  it('estructura, detalle y ambos alternan la visibilidad y las estadísticas', async () => {
+    const { viewer, scene } = await layered();
+    const structure = scene.getObjectByName('structure');
+    const detail = scene.getObjectByName('detail');
+    viewer.setLayerView('detail');
+    expect([structure.visible, detail.visible]).toEqual([false, true]);
+    expect(viewer.stats.triangles).toBe(12);
+    viewer.setLayerView('both');
+    expect([structure.visible, detail.visible]).toEqual([true, true]);
+    expect(viewer.stats.triangles).toBe(24);
+    viewer.setLayerView('structure');
+    expect([structure.visible, detail.visible]).toEqual([true, false]);
+    expect(viewer.layerView).toBe('structure');
+  });
+
+  it('una capa desconocida es un error explícito', async () => {
+    const { viewer } = await layered();
+    expect(() => viewer.setLayerView('paredes')).toThrow(/Capa desconocida/);
+  });
+
+  it('el material de la estructura solo dibuja la cara frontal: desde fuera se ve el interior', async () => {
+    const { scene } = await layered();
+    expect(scene.getObjectByName('structure').material.side).toBe(THREE.FrontSide);
+    expect(scene.getObjectByName('detail').material.side).toBe(THREE.DoubleSide);
+  });
+
+  it('un GLB sin capas (modelo antiguo o una sola) se muestra entero y no ofrece elegir', async () => {
+    const { viewer } = makeViewer();
+    viewer.setModel((await parseGlb(fixtureBytes('room-mesh.glb'))).scene);
+    expect(viewer.hasLayers()).toBe(false);
+    viewer.setLayerView('detail');            // sin las dos capas no hace nada
+    expect(viewer.stats.triangles).toBe(12);
+  });
+
+  it('al sustituir el modelo se olvidan las capas anteriores', async () => {
+    const { viewer } = await layered();
+    viewer.setModel((await parseGlb(fixtureBytes('room-mesh.glb'))).scene);
+    expect(viewer.hasLayers()).toBe(false);
+  });
+});
+
 describe('ModelViewer', () => {
   it('se inicializa con escena, cámara, luces, controles y bucle de render', () => {
     const { viewer, renderer, container } = makeViewer();

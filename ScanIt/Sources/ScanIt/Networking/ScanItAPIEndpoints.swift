@@ -20,6 +20,31 @@ private struct CreateScanBody: Encodable {
     }
 }
 
+/// `POST /scans/{id}/process`: solo se envía el modo del modelo (`parameters.model_mode`).
+private struct CreateJobBody: Encodable {
+    let modelMode: ModelMode
+    let alignWalls: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case parameters
+    }
+
+    private struct Parameters: Encodable {
+        let modelMode: String
+        let alignWalls: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case modelMode = "model_mode"
+            case alignWalls = "align_walls"
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(Parameters(modelMode: modelMode.rawValue, alignWalls: alignWalls), forKey: .parameters)
+    }
+}
+
 private struct BoardBody: Encodable {
     let board: CalibrationBoardDefinition
 
@@ -156,9 +181,12 @@ extension ScanItAPIClient {
         return try await perform(request, body: multipart.body, as: FrameBatchResponse.self, session: session)
     }
 
-    /// `POST /scans/{id}/process`: crea el job y responde `202` de inmediato.
-    func createJob(scanID: String, session: URLSession = .shared) async throws -> JobResponse {
-        try await perform(jsonRequest("scans/\(scanID)/process", method: "POST"), as: JobResponse.self, session: session)
+    /// `POST /scans/{id}/process`: crea el job con el modo de modelo elegido y responde `202` de inmediato.
+    func createJob(scanID: String, mode: ModelMode = .default, alignWalls: Bool = false,
+                   session: URLSession = .shared) async throws -> JobResponse {
+        let body = try JSONEncoder().encode(CreateJobBody(modelMode: mode, alignWalls: alignWalls))
+        return try await perform(jsonRequest("scans/\(scanID)/process", method: "POST", body: body),
+                                 as: JobResponse.self, session: session)
     }
 
     /// `GET /scans/{id}/jobs/{job_id}`.

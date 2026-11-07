@@ -387,6 +387,27 @@ def test_mvs_enabled_from_environment(monkeypatch):
         Settings.from_env()
 
 
+def test_default_model_mode_from_environment(monkeypatch):
+    monkeypatch.delenv("SCANIT_MODEL_MODE", raising=False)
+    assert Settings.from_env().default_model_mode == "structure"
+    monkeypatch.setenv("SCANIT_MODEL_MODE", "both")
+    assert Settings.from_env().default_model_mode == "both"
+    monkeypatch.setenv("SCANIT_MODEL_MODE", "todo")
+    with pytest.raises(ValueError, match="SCANIT_MODEL_MODE"):
+        Settings.from_env()
+
+
+def test_colmap_binary_from_environment(monkeypatch):
+    monkeypatch.delenv("SCANIT_COLMAP_BINARY", raising=False)
+    assert Settings.from_env().colmap_binary == "colmap"
+    monkeypatch.setenv("SCANIT_COLMAP_BINARY", "/opt/colmap-docker.sh")
+    assert Settings.from_env().colmap_binary == "/opt/colmap-docker.sh"
+    monkeypatch.delenv("SCANIT_COLMAP_MVS_BINARY", raising=False)
+    assert Settings.from_env().colmap_mvs_binary == ""
+    monkeypatch.setenv("SCANIT_COLMAP_MVS_BINARY", "/opt/colmap-mvs.sh")
+    assert Settings.from_env().colmap_mvs_binary == "/opt/colmap-mvs.sh"
+
+
 def test_cors_rules_are_read_only_and_never_wildcard():
     assert cors_rules(("https://viewer.example",), 600) == [{
         "AllowedOrigins": ["https://viewer.example"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["Range"],

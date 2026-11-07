@@ -114,7 +114,8 @@ export class PointMeasureTool {
     this.raycaster.setFromCamera(new THREE.Vector2((x / width) * 2 - 1, -(y / height) * 2 + 1), this.camera);
     const radius = new THREE.Box3().setFromObject(model).getBoundingSphere(new THREE.Sphere()).radius;
     this.raycaster.params.Points.threshold = Math.max(radius * 0.01, 1e-4);
-    const hit = this.raycaster.intersectObject(model, true)[0];
+    // `intersectObject` no mira `visible`: se descartan los impactos en capas ocultas.
+    const hit = this.raycaster.intersectObject(model, true).find((candidate) => isShown(candidate.object));
 
     // Imán: la esquina más cercana en pantalla, aunque el rayo no toque exactamente geometría.
     let snap = null;
@@ -132,4 +133,12 @@ export class PointMeasureTool {
     if (snap) return { position: snap.position.clone(), snapId: snap.id };
     return hit ? { position: hit.point.clone(), snapId: null } : null;
   }
+}
+
+/** @param {THREE.Object3D | null} object  `true` si el objeto y todos sus ascendientes son visibles. */
+function isShown(object) {
+  for (let node = object; node; node = node.parent) {
+    if (!node.visible) return false;
+  }
+  return true;
 }

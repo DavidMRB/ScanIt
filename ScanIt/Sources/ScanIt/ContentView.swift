@@ -39,7 +39,7 @@ struct ContentView: View {
             case .review:
                 #if os(iOS)
                 ReviewView(frames: capture.acceptedFrames, decision: session.metricReference.decision,
-                           onConfirm: submit, onDiscard: repeatCapture)
+                           onConfirm: { mode, alignWalls in submit(mode: mode, alignWalls: alignWalls) }, onDiscard: repeatCapture)
                 #else
                 EmptyView()
                 #endif
@@ -57,9 +57,10 @@ struct ContentView: View {
     }
 
     #if os(iOS)
-    /// Confirma la revisión: sube los frames aceptados y sigue el job.
-    private func submit() {
-        flow.start(frames: capture.acceptedFrames, reference: session.metricReference)
+    /// Confirma la revisión: sube los frames aceptados y sigue el job con el modo de modelo elegido.
+    private func submit(mode: ModelMode, alignWalls: Bool) {
+        flow.start(frames: capture.acceptedFrames, reference: session.metricReference, mode: mode,
+                   alignWalls: alignWalls)
         session.move(to: .upload)
     }
     #endif

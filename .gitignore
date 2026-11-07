@@ -18,3 +18,6 @@ DerivedData/
 # Visor web empaquetado en la app iOS: lo genera scripts/build-viewer.sh
 /ScanIt/Sources/ScanIt/Resources/Viewer/*
 !/ScanIt/Sources/ScanIt/Resources/Viewer/README.txt
+
+#Carpeta de imagenes de los resultados de los escaneos de la aplicación
+/Resultados_Escaneos
