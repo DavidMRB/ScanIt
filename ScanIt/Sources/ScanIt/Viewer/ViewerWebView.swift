@@ -122,7 +122,7 @@ struct ViewerWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: webConfiguration)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
-        webView.backgroundColor = UIColor(red: 0.078, green: 0.094, blue: 0.122, alpha: 1)
+        webView.backgroundColor = UIColor(red: 0.169, green: 0.188, blue: 0.212, alpha: 1)
         webView.scrollView.backgroundColor = webView.backgroundColor
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bounces = false
@@ -230,7 +230,7 @@ struct ViewerScreen: View {
                 .frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
-        .background(Color(red: 0.078, green: 0.094, blue: 0.122))
+        .background(Color(red: 0.169, green: 0.188, blue: 0.212))
         .preferredColorScheme(.dark)
     }
 }

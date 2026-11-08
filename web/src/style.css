@@ -1,14 +1,21 @@
 :root {
   color-scheme: dark;
-  --bg: #14181f;
-  --panel: #1c222b;
-  --line: #2c3440;
+  /* Paleta de docs/design: pizarra oscura con acento teal. */
+  --bg: #2b3036;
+  --panel: #f7f9fd;
+  --panel-text: #1a1c20;
+  --panel-muted: #4a5560;
+  --panel-tile: #eff3fa;
+  --line: #3d444c;
+  --line-light: #d5deea;
   --text: #e6eaf0;
-  --muted: #98a2b3;
-  --accent: #5aa9ff;
-  --ok: #4cc38a;
+  --muted: #a3adb8;
+  --accent: #5aa5ae;
+  --accent-strong: #0b6770;
+  --ok: #4cc3a8;
   --warn: #f0b429;
-  --err: #ff6b6b;
+  --err: #ff7b7b;
+  --serif: 'Noto Serif', 'New York', Georgia, 'Times New Roman', serif;
 }
 
 * { box-sizing: border-box; }
@@ -18,7 +25,7 @@ html, body, #app { height: 100%; margin: 0; }
 body {
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font: 14px/1.45 var(--serif);
 }
 
 #app { display: flex; flex-direction: column; }
@@ -29,7 +36,7 @@ body {
   align-items: center;
   gap: 8px 16px;
   padding: 10px 16px;
-  background: var(--panel);
+  background: #232830;
   border-bottom: 1px solid var(--line);
 }
 
@@ -41,10 +48,10 @@ form label { color: var(--muted); }
 input, button {
   font: inherit;
   color: var(--text);
-  background: #11151b;
+  background: #232830;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px 10px;
+  border-radius: 10px;
+  padding: 6px 12px;
 }
 input { width: 15em; }
 button { cursor: pointer; }
@@ -194,3 +201,55 @@ button.link { background: none; border: 0; padding: 2px 0; color: var(--accent);
 .aruco-status[data-state='loaded'] { color: var(--ok); }
 .aruco-sheet a { display: inline-block; margin-top: 6px; color: var(--accent); }
 .aruco-sheet a[hidden] { display: none; }
+
+/* --- Adaptación a los diseños de docs/design (tema teal) --- */
+.topbar h1 { font-weight: 700; letter-spacing: 0.01em; }
+button:hover { border-color: var(--accent); }
+
+/* Panel de información: tarjeta clara como la «Ficha técnica» del diseño. */
+.info { color: var(--panel-text); border-left-color: var(--line-light); }
+.info dt {
+  color: var(--panel-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.info dd { color: var(--panel-text); font-size: 15px; font-weight: 600; }
+.info ul { color: #8a5a00; }
+.info button, .info input, .info select { color: var(--panel-text); background: #fff; border-color: var(--line-light); }
+.info button:hover { border-color: var(--accent-strong); }
+.info .sheet-toggle { background: var(--accent-strong); color: #fff; border: 0; font-weight: 700; letter-spacing: 0.04em; }
+.info .check, .info .hint, .aruco-sheet label, .aruco-status { color: var(--panel-muted); }
+.aruco-sheet { border-top-color: var(--line-light); }
+.measurements li { background: var(--panel-tile); border-color: var(--line-light); }
+.measurements li.selected { background: #dcecf1; }
+.measurement-error { color: var(--panel-muted); }
+.measurement-warning { color: #8a5a00; }
+button.link, .aruco-sheet a { color: var(--accent-strong); }
+.badge { border-color: var(--line-light); background: #fff; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 10px; }
+.badge-validated { color: #0b6770; border-color: #0b6770; background: #d9ecf1; }
+.badge-approximate { color: #8a5a00; border-color: #b36b0d; background: #fdecc7; }
+.badge-unscaled { color: #b32626; border-color: #b32626; background: #fde2e2; }
+.aruco-status[data-state='error'] { color: #b32626; }
+.aruco-status[data-state='loaded'] { color: #0b6770; }
+
+/* Selector de modo (Sólido/Wireframe/Puntos del diseño): píldoras translúcidas. */
+.modes { background: rgba(60, 68, 76, 0.7); border-radius: 999px; padding: 3px; gap: 2px; backdrop-filter: blur(6px); }
+.modes button { border: 0; background: transparent; color: var(--muted); border-radius: 999px !important; font-weight: 600; }
+.modes button[aria-pressed='true'] { background: var(--accent); color: #fff; }
+.toolbar > button {
+  background: rgba(60, 68, 76, 0.7); border: 0; border-radius: 999px; color: var(--text); backdrop-filter: blur(6px);
+}
+
+/* Estado de carga. */
+[data-role='status'] { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; background: rgba(35, 40, 48, 0.8); }
+.embedded [data-role='status'] { background: rgba(35, 40, 48, 0.85); }
+
+/* Etiquetas de cotas sobre el modelo: estilo «4.85 m» del diseño. */
+.label { background: rgba(35, 40, 48, 0.92); border-color: var(--accent); color: #d8f1f4; font-variant-numeric: tabular-nums; border-radius: 6px; }
+.label-user { border-color: var(--accent); color: #d8f1f4; }
+.label.selected { background: var(--accent-strong); color: #fff; }
+
+.joystick { background: rgba(60, 68, 76, 0.55); border-color: rgba(90, 165, 174, 0.5); }
+.joystick .knob { background: rgba(90, 165, 174, 0.9); }
+
+.measure-bar { background: rgba(35, 40, 48, 0.94); border-color: var(--accent); border-radius: 14px; }
+.measure-bar [data-role='measure-result'] { color: #d8f1f4; font-size: 15px; }
+.measure-bar button { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }

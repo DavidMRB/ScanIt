@@ -15,12 +15,12 @@ struct ServerSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Servidor (backend)").font(.headline)
+            Text("Servidor (backend)").font(Theme.serif(.headline, weight: .bold))
             Text("Dirección del PC en tu red local, p. ej. 192.168.1.15:8000. Cámbiala aquí si la IP del PC cambia; no hace falta recompilar.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.muted)
             TextField("192.168.1.15:8000", text: $text)
-                .textFieldStyle(.roundedBorder)
+                .scanItField()
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -28,25 +28,25 @@ struct ServerSettingsView: View {
                 Button { Task { await test() } } label: {
                     if testing { ProgressView() } else { Text("Probar conexión") }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.scanItPrimary)
                 .disabled(testing)
                 Button("Guardar", action: save)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.scanItSecondary)
                     .disabled(testing)
                 if usingSaved {
                     Button("Restaurar", action: restore)
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.scanItSecondary)
                         .disabled(testing)
                 }
             }
             if let result {
                 Text(result.message)
                     .font(.footnote)
-                    .foregroundStyle(result.ok ? Color.green : Color.red)
+                    .foregroundStyle(result.ok ? Theme.primary : Theme.danger)
             }
             Text(usingSaved ? "Usando la dirección guardada en este iPhone." : "Usando la dirección del Info.plist.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.muted)
         }
         .onAppear {
             if text.isEmpty { text = ServerSettings.effectiveValue() ?? "" }

@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewerError } from './errors.js';
 import { WalkController, WalkLimits, clampTarget, eyeHeightFor } from './navigation.js';
 
-const BACKGROUND = 0x14181f;
+const BACKGROUND = 0x2b3036;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 const WALK_FOV = 70;
