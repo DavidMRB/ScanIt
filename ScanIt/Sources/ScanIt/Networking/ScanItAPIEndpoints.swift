@@ -5,11 +5,13 @@ import Foundation
 private struct CreateScanBody: Encodable {
     let deviceModel: String
     let iosVersion: String
+    let deletionPublicKey: String?
 
     enum CodingKeys: String, CodingKey {
         case deviceModel = "device_model"
         case iosVersion = "ios_version"
         case captureMethod = "capture_method"
+        case deletionPublicKey = "deletion_public_key"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -17,6 +19,7 @@ private struct CreateScanBody: Encodable {
         try c.encode(deviceModel, forKey: .deviceModel)
         try c.encode(iosVersion, forKey: .iosVersion)
         try c.encode("photogrammetry", forKey: .captureMethod)
+        try c.encodeIfPresent(deletionPublicKey, forKey: .deletionPublicKey)
     }
 }
 
@@ -152,10 +155,25 @@ extension ScanItAPIClient {
     }
 
     /// `POST /scans`.
-    func createScan(deviceModel: String, iosVersion: String, session: URLSession = .shared) async throws -> ScanResponse {
-        let body = try JSONEncoder().encode(CreateScanBody(deviceModel: deviceModel, iosVersion: iosVersion))
+    func createScan(deviceModel: String, iosVersion: String, deletionPublicKey: String? = nil,
+                    session: URLSession = .shared) async throws -> ScanResponse {
+        let body = try JSONEncoder().encode(CreateScanBody(deviceModel: deviceModel, iosVersion: iosVersion,
+                                                          deletionPublicKey: deletionPublicKey))
         return try await perform(jsonRequest("scans", method: "POST", body: body), as: ScanResponse.self, session: session)
     }
+
+    #if os(iOS)
+    private struct DeletedPublication: Decodable, Sendable {
+        let publicationStatus: PublicationStatus
+    }
+
+    func deletePublication(scanID: String, proof: ScanDeletionSecurity.Proof,
+                           session: URLSession = .shared) async throws -> PublicationStatus {
+        let body = try JSONEncoder().encode(proof)
+        let request = jsonRequest("scans/\(scanID)/publication", method: "DELETE", body: body)
+        return try await perform(request, as: DeletedPublication.self, session: session).publicationStatus
+    }
+    #endif
 
     /// `PUT /scans/{id}/metric-reference` con la decisión y, si corresponde, la
     /// board y sus medidas reales.

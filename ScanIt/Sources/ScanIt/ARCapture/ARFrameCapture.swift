@@ -18,6 +18,8 @@ final class ARFrameCapture: FrameCapturing {
     let session = ARSession()
     let configuration: CaptureConfiguration
     let guidance = CaptureGuidanceState()
+    /// Zonas de planos vistas por frames aceptados, dibujadas sobre el preview.
+    let coverage = CoverageOverlay()
     /// Si se solicita altura, el techo es requisito de captura (MVP-SCOPE §6).
     var requiresHeight = true
     /// Con "Usar referencia", la captura empieza por la etapa de marcadores ArUco.
@@ -53,9 +55,13 @@ final class ARFrameCapture: FrameCapturing {
             receivedFrameCount = 0
             droppedFrameCount = 0
             guidance.reset()
+            coverage.reset()
             session.delegate = ingestor
             session.delegateQueue = ingestor.queue
-            session.run(ARWorldTrackingConfiguration(), options: [.resetTracking, .removeExistingAnchors])
+            // La detección de planos solo alimenta la capa de cobertura; no cambia los frames.
+            let worldConfiguration = ARWorldTrackingConfiguration()
+            worldConfiguration.planeDetection = [.horizontal, .vertical]
+            session.run(worldConfiguration, options: [.resetTracking, .removeExistingAnchors])
             isRunning = true
         } catch let error as CaptureError {
             lastError = error
@@ -67,6 +73,14 @@ final class ARFrameCapture: FrameCapturing {
         session.pause()
         isRunning = false
         ingestor?.finish()
+    }
+
+    func resume(additionalPass: Bool = false) {
+        guard let ingestor, let configuration = session.configuration, !isRunning else { return }
+        lastError = nil
+        if additionalPass { ingestor.beginAdditionalPass() }
+        session.run(configuration)
+        isRunning = true
     }
 
     /// Termina la etapa de marcadores y sigue con la habitación en la misma
@@ -94,6 +108,9 @@ final class ARFrameCapture: FrameCapturing {
             droppedFrameCount = dropped
             trackingState = tracking
             guidance.update(snapshot)
+            coverage.remarkIfNeeded(session: session)
+        case .accepted(let metadata):
+            coverage.mark(metadata: metadata, session: session)
         case .failure(let error):
             lastError = error
             if case .sessionFailed = error { isRunning = false }
@@ -105,6 +122,8 @@ final class ARFrameCapture: FrameCapturing {
 private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Sendable {
     enum Event: Sendable {
         case stats(received: Int, dropped: Int, tracking: String, snapshot: GuidanceSnapshot)
+        /// Frame aceptado y guardado; la interfaz pinta lo que vio en la cobertura.
+        case accepted(CapturedFrameMetadata)
         case failure(CaptureError)
     }
 
@@ -172,6 +191,12 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
         }
     }
 
+    func beginAdditionalPass() {
+        processing.async { [self] in
+            selector.beginAdditionalPass()
+        }
+    }
+
     /// Cierra la evaluación pendiente, escribe el log de la heurística y
     /// publica el estado final.
     func finish() {
@@ -203,6 +228,7 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
             }
             try data.write(to: url)
             store.add(CandidateFrame(metadata: metadata, imageURL: url, quality: quality, zone: zone))
+            report(.accepted(metadata))
         } catch {
             try? FileManager.default.removeItem(at: url)
             report(.failure(.storageUnavailable(error.localizedDescription)))
@@ -268,10 +294,12 @@ private final class FrameIngestor: NSObject, ARSessionDelegate, @unchecked Senda
 /// Preview que muestra la `ARSession` existente; no abre otra sesión.
 struct ARPreviewView: UIViewRepresentable {
     let session: ARSession
+    let coverage: CoverageOverlay
 
     func makeUIView(context: Context) -> ARSCNView {
         let view = ARSCNView()
         view.session = session
+        view.delegate = coverage
         return view
     }
 

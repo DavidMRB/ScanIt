@@ -63,13 +63,29 @@ struct UploadView: View {
 struct ProcessingView: View {
     let flow: ScanProcessingFlow
     let onRepeatCapture: () -> Void
+    let onContinueCapture: () -> Void
+    let onAbandonCapture: () -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ScanItHeader(subtitle: "Escanear")
+                if let warning = flow.libraryWarning {
+                    Text(warning).font(Theme.serif(.footnote)).foregroundStyle(Theme.warn)
+                        .textSelection(.enabled)
+                }
                 if case .failed(let failure) = flow.step {
-                    FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
+                    if failure.canContinueCapture {
+                        ScreenTitle(title: "Sigue escaneando", subtitle: failure.message)
+                        Text("Añade tomas que se solapen con las anteriores. Se conservarán las imágenes que ya capturaste.")
+                            .font(Theme.serif(.body))
+                        Button("Seguir escaneando", action: onContinueCapture)
+                            .buttonStyle(.scanItPrimary)
+                        Button("Dejar de intentarlo", action: onAbandonCapture)
+                            .buttonStyle(.scanItSecondary)
+                    } else {
+                        FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
+                    }
                     if let log = flow.job?.log, !log.isEmpty {
                         ScrollView { Text(String(log.suffix(1500))).font(.caption2.monospaced()) }
                             .frame(maxHeight: 160)
@@ -136,12 +152,34 @@ struct ResultView: View {
     #if os(iOS)
     @State private var viewerConfiguration: ViewerConfiguration?
     @State private var viewerError: String?
+    @State private var editingScan: SavedScan?
+    @State private var deletionAction: ScanDeletionAction?
     #endif
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 ScanItHeader(subtitle: "Detalle del espacio")
+                #if os(iOS)
+                if let entry = flow.library.scan(flow.savedScanID) {
+                    Button { editingScan = entry } label: {
+                        Label(entry.name ?? "Poner nombre al escaneo", systemImage: "pencil")
+                    }
+                    .buttonStyle(.scanItSecondary)
+                    if ScanDeletionSecurity.owns(entry), (try? ScanDeletionSecurity.hasPIN(entry)) == false {
+                        Button {
+                            deletionAction = ScanDeletionAction(scan: entry, purpose: .configurePIN)
+                        } label: {
+                            Label("Asignar PIN de borrado", systemImage: "lock")
+                        }
+                        .buttonStyle(.scanItSecondary)
+                    }
+                }
+                #endif
+                if let warning = flow.libraryWarning {
+                    Text(warning).font(Theme.serif(.footnote)).foregroundStyle(Theme.warn)
+                        .textSelection(.enabled)
+                }
                 if let response = flow.measurements {
                     ScreenTitle(title: "Tu espacio está listo.",
                                 subtitle: "El modelo tridimensional se ha generado. Revisa el estado de la escala antes de fiarte de las medidas.")
@@ -167,8 +205,16 @@ struct ResultView: View {
             .padding()
         }
         #if os(iOS)
+        .sheet(item: $editingScan) { scan in
+            ScanNameEditor(scan: scan, library: flow.library)
+        }
+        .sheet(item: $deletionAction) { action in
+            ScanDeletionSheet(action: action, library: flow.library)
+        }
         .fullScreenCover(item: $viewerConfiguration) { configuration in
-            ViewerScreen(configuration: configuration) { viewerConfiguration = nil }
+            ViewerScreen(configuration: configuration, onThumbnail: thumbnailHandler) {
+                viewerConfiguration = nil
+            }
         }
         #endif
     }
@@ -219,13 +265,22 @@ struct ResultView: View {
     }
 
     #if os(iOS)
+    private var thumbnailHandler: ((Data) -> Void)? {
+        guard let id = flow.savedScanID, !flow.library.hasModelThumbnail(for: id) else { return nil }
+        return { data in
+            do {
+                try flow.library.storeThumbnail(data, for: id, kind: .model)
+            } catch {
+                viewerError = "No se pudo guardar la miniatura del modelo."
+            }
+        }
+    }
+
     private func openViewer() {
         viewerError = nil
-        guard let scanID = flow.scanID else { return }
+        guard let scanID = flow.scanID, let serverURL = flow.scanServerURL else { return }
         do {
-            viewerConfiguration = try ViewerConfiguration(apiBaseURL: try ScanItAPIClient().baseURL, scanID: scanID)
-        } catch ScanItAPIError.missingBaseURL {
-            viewerError = "Falta SCANIT_API_BASE_URL en el Info.plist (dirección del backend)."
+            viewerConfiguration = try ViewerConfiguration(apiBaseURL: serverURL, scanID: scanID)
         } catch {
             viewerError = "No se pudo abrir el visor: \(error)"
         }

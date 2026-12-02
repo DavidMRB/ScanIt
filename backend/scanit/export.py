@@ -48,6 +48,7 @@ from .pipeline_error import PipelineError
 from .shell import polygon_area, triangulate
 from .statuses import CalibrationStatus, ScaleSource, derive_metric_status
 from .store import JobStore
+from .structure_photos import StructurePhotoAtlas, StructurePhotoSource, structure_photo_atlas
 
 SCHEMA_VERSION = "1.0"
 GLB_CONTENT_TYPE = "model/gltf-binary"
@@ -70,6 +71,7 @@ class GlbLayer:
     normals: np.ndarray | None = None
     triangles: np.ndarray | None = None
     double_sided: bool = True      # False: solo se ve la cara frontal (la estructura se ve desde dentro)
+    photos: StructurePhotoAtlas | None = None
 
 
 def write_glb(path: Path, positions: np.ndarray, colors: np.ndarray | None, normals: np.ndarray | None,
@@ -89,15 +91,25 @@ def write_glb_layers(path: Path, layers: list[GlbLayer], extras: dict[str, Any])
     views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
 
-    def add(data: np.ndarray, target: int, component: int, kind: str, **accessor: Any) -> int:
-        raw = data.tobytes()
+    def add_view(raw: bytes, **fields: Any) -> int:
         offset = sum(len(c) for c in chunks)
-        chunks.append(raw)
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw), "target": target})
-        accessors.append({"bufferView": len(views) - 1, "componentType": component, "count": int(len(data)),
+        chunks.append(_padded(raw, b"\x00"))
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw), **fields})
+        return len(views) - 1
+
+    def add(data: np.ndarray, target: int, component: int, kind: str, **accessor: Any) -> int:
+        view = add_view(data.tobytes(), target=target)
+        accessors.append({"bufferView": view, "componentType": component, "count": int(len(data)),
                           "type": kind, **accessor})
         return len(accessors) - 1
 
+    unlit = {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 1.0}
+    materials = [{"name": "vertex_color_unlit", "doubleSided": True, "pbrMetallicRoughness": unlit,
+                  "extensions": {"KHR_materials_unlit": {}}}]
+    if not all(layer.double_sided for layer in layers):
+        materials.append({**materials[0], "name": "vertex_color_unlit_front_only", "doubleSided": False})
+    images: list[dict[str, Any]] = []
+    textures: list[dict[str, Any]] = []
     meshes: list[dict[str, Any]] = []
     layer_summaries: list[dict[str, Any]] = []
     lows, highs = [], []
@@ -120,9 +132,23 @@ def write_glb_layers(path: Path, layers: list[GlbLayer], extras: dict[str, Any])
             attributes["NORMAL"] = add(np.ascontiguousarray(layer.normals, dtype="<f4").reshape(-1, 3),
                                        _ARRAY_BUFFER, _FLOAT, "VEC3")
         if layer.colors is not None and len(layer.colors) == count:
-            attributes["COLOR_0"] = add(np.clip(np.ascontiguousarray(layer.colors, dtype="<f4").reshape(-1, 3), 0, 1),
-                                        _ARRAY_BUFFER, _FLOAT, "VEC3")
-        primitive: dict[str, Any] = {"attributes": attributes, "material": 0 if layer.double_sided else 1}
+            color_attribute = "_FLAT_COLOR" if layer.photos is not None else "COLOR_0"
+            attributes[color_attribute] = add(np.clip(np.ascontiguousarray(layer.colors, dtype="<f4").reshape(-1, 3), 0, 1),
+                                              _ARRAY_BUFFER, _FLOAT, "VEC3")
+        material_index = 0 if layer.double_sided else 1
+        if layer.photos is not None:
+            uv = np.ascontiguousarray(layer.photos.texcoords, dtype="<f4")
+            if uv.shape != (count, 2) or not np.isfinite(uv).all():
+                raise PipelineError("GLB_INVALID_GEOMETRY", f"La capa '{layer.name}' tiene coordenadas UV inválidas.")
+            attributes["TEXCOORD_0"] = add(uv, _ARRAY_BUFFER, _FLOAT, "VEC2")
+            textures.append({"source": len(images)})
+            images.append({"bufferView": add_view(layer.photos.jpeg), "mimeType": "image/jpeg"})
+            materials.append({
+                **materials[material_index], "name": "structure_photos",
+                "pbrMetallicRoughness": {**unlit, "baseColorTexture": {"index": len(textures) - 1}},
+            })
+            material_index = len(materials) - 1
+        primitive: dict[str, Any] = {"attributes": attributes, "material": material_index}
         if triangles is not None:
             primitive["indices"] = add(triangles.reshape(-1), _ELEMENT_ARRAY_BUFFER, _UNSIGNED_INT, "SCALAR")
             primitive["mode"] = 4
@@ -134,15 +160,12 @@ def write_glb_layers(path: Path, layers: list[GlbLayer], extras: dict[str, Any])
         layer_summaries.append({"name": layer.name, "vertex_count": count,
                                 "triangle_count": 0 if triangles is None else len(triangles),
                                 "primitive": "triangles" if triangles is not None else "points",
-                                "has_colors": "COLOR_0" in attributes, "has_normals": "NORMAL" in attributes})
+                                "has_colors": "COLOR_0" in attributes or layer.photos is not None,
+                                "has_normals": "NORMAL" in attributes})
+        if layer.photos is not None:
+            layer_summaries[-1]["photo_coverage"] = layer.photos.coverage
 
-    binary = b"".join(chunks)   # cada bloque es múltiplo de 4 bytes: queda alineado
-    unlit = {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 1.0}
-    materials = [{"name": "vertex_color_unlit", "doubleSided": True, "pbrMetallicRoughness": unlit,
-                  "extensions": {"KHR_materials_unlit": {}}}]
-    if not all(layer.double_sided for layer in layers):      # solo si hace falta: el GLB de una capa no cambia
-        materials.append({"name": "vertex_color_unlit_front_only", "doubleSided": False,
-                          "pbrMetallicRoughness": unlit, "extensions": {"KHR_materials_unlit": {}}})
+    binary = b"".join(chunks)
     document = {
         "asset": {"version": "2.0", "generator": "ScanIt backend", "extras": extras},
         "extensionsUsed": ["KHR_materials_unlit"],
@@ -155,6 +178,8 @@ def write_glb_layers(path: Path, layers: list[GlbLayer], extras: dict[str, Any])
         "bufferViews": views,
         "accessors": accessors,
     }
+    if images:
+        document.update(images=images, textures=textures)
     json_chunk = _padded(json.dumps(document, separators=(",", ":")).encode("utf-8"), b" ")
     bin_chunk = _padded(binary, b"\x00")
     total = 12 + 8 + len(json_chunk) + 8 + len(bin_chunk)
@@ -219,7 +244,7 @@ _WALL_COLORS = ((0.86, 0.85, 0.81), (0.78, 0.80, 0.84))
 _INFERRED_TINT = (0.72, 0.78, 0.90)       # las paredes inferidas se ven con un tinte azulado
 
 
-def structure_layer(spatial_result: dict[str, Any]) -> GlbLayer:
+def structure_layer(spatial_result: dict[str, Any], photo_source: StructurePhotoSource | None = None) -> GlbLayer:
     """Capa "estructura": suelo, techo y paredes del `spatial_result` como superficies planas.
 
     Cada superficie lleva sus propios vértices (sombreado plano) y el sentido de giro hace que la cara
@@ -229,6 +254,7 @@ def structure_layer(spatial_result: dict[str, Any]) -> GlbLayer:
     colors: list[tuple[float, float, float]] = []
     normals: list[list[float]] = []
     triangles: list[tuple[int, int, int]] = []
+    surface_colors: list[tuple[float, float, float]] = []
     wall_index = 0
     for surface in spatial_result["surfaces"]:
         vertices = np.array(surface["vertices"], dtype=float)
@@ -255,13 +281,16 @@ def structure_layer(spatial_result: dict[str, Any]) -> GlbLayer:
             if surface["normal"][1] > 0:
                 local = [(a, c, b) for a, b, c in local]                  # el suelo mira hacia +y
         positions.extend(vertices.tolist())
+        surface_colors.append(color)
         colors.extend([color] * len(vertices))
         normals.extend([surface["normal"]] * len(vertices))
         triangles.extend((base + a, base + b, base + c) for a, b, c in local)
     if not triangles:
         raise PipelineError("STRUCTURE_NOT_AVAILABLE", "No hay superficies con las que construir la estructura.")
+    photos = (structure_photo_atlas(spatial_result["surfaces"], surface_colors, photo_source)
+              if photo_source is not None else None)
     return GlbLayer("structure", np.array(positions), np.array(colors), np.array(normals), np.array(triangles),
-                    double_sided=False)
+                    double_sided=False, photos=photos)
 
 
 def detail_layer(geometry: Any) -> GlbLayer:
@@ -278,7 +307,8 @@ def detail_layer(geometry: Any) -> GlbLayer:
     return GlbLayer("detail", np.asarray(cloud.points), colors, None, None)
 
 
-def export_glb(path: Path, geometry: Any, extras: dict[str, Any], mode: str = "detail") -> dict[str, Any]:
+def export_glb(path: Path, geometry: Any, extras: dict[str, Any], mode: str = "detail",
+               *, structure_photos: StructurePhotoSource | None = None) -> dict[str, Any]:
     """Exporta el modelo a GLB según el modo: `structure` (habitación cerrada), `detail` (malla densa) o
     `both` (ambas capas; el visor muestra primero la estructura). Con `mode="detail"` el resultado es el de
     siempre: un único nodo con la malla (o la nube)."""
@@ -286,7 +316,11 @@ def export_glb(path: Path, geometry: Any, extras: dict[str, Any], mode: str = "d
         raise PipelineError("INVALID_MODEL_MODE", f"Modo de modelo desconocido '{mode}'; admitidos: {MODEL_MODES}.")
     layers: list[GlbLayer] = []
     for name in _MODE_LAYERS[mode]:
-        layers.append(structure_layer(geometry.spatial_result) if name == "structure" else detail_layer(geometry))
+        layers.append(structure_layer(geometry.spatial_result, structure_photos)
+                      if name == "structure" else detail_layer(geometry))
+    structure = layers[0]
+    if structure.photos is not None:
+        extras = {**extras, "structure_photo_coverage": structure.photos.coverage}
     summary = write_glb_layers(path, layers, extras)
     summary["mode"] = mode
     return summary
@@ -336,6 +370,7 @@ def assemble_result(store: JobStore, settings: Settings, scan_id: str, job_id: s
         "schema_version": SCHEMA_VERSION,
         "scan_id": scan_id,
         "job_id": job_id,
+        "created_at": scan["created_at"],
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "capture_method": scan["capture_method"],
         "scale_source": scale_source.value,

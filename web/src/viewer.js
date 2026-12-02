@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewerError } from './errors.js';
 import { WalkController, WalkLimits, clampTarget, eyeHeightFor } from './navigation.js';
+import { SurfaceFinishes } from './surfaceFinishes.js';
 
 const BACKGROUND = 0x2b3036;
 const DOUBLE_TAP_MS = 300;
@@ -55,6 +56,8 @@ export class ModelViewer {
     /** @type {{ structure: THREE.Object3D | null, detail: THREE.Object3D | null } | null} */
     this.layers = null;
     this.layerView = 'all';
+    this.structurePhotos = null;
+    this.surfaceFinishes = null;
     /** Modo de navegación: `inspect` (órbita), `walk` (recorrido) o `measure` (órbita + medir). */
     this.mode = 'inspect';
     this.walk = new WalkController(this.camera, this.renderer.domElement);
@@ -112,21 +115,47 @@ export class ModelViewer {
   }
 
   /**
-   * Límites de navegación. `bounds` y `floorPolygon` vienen de `spatial_result`; `unit`
-   * decide la altura de los ojos (1,6 m con escala métrica; proporcional sin ella).
-   * @param {{ bounds: { min: number[], max: number[] }, floorPolygon?: number[][] | null, unit: string }} navigation
+   * Geometría del recorrido en las coordenadas de `spatial_result`.
+   * @param {{ bounds: { min: number[], max: number[] }, floorPolygon?: number[][] | null, ceilingY?: number, unit: string }} navigation
    */
-  setNavigation({ bounds, floorPolygon = null, unit }) {
+  setNavigation({ bounds, floorPolygon = null, ceilingY, unit }) {
     const min = new THREE.Vector3(...bounds.min);
     const max = new THREE.Vector3(...bounds.max);
     const extent = min.distanceTo(max);
+    const floorY = floorPolygon?.length >= 3 ? floorPolygon[0]?.[1] : undefined;
+    const baseY = Number.isFinite(floorY) ? floorY : min.y;
+    const roomHeight = (Number.isFinite(ceilingY) ? ceilingY : max.y) - baseY;
     this.navigation = {
       limits: new WalkLimits(bounds, floorPolygon),
-      unit,
-      roomHeight: Math.max(bounds.max[1] - bounds.min[1], 1e-6),
+      baseY,
+      roomHeight,
+      eyeHeight: eyeHeightFor({ unit, roomHeight: Math.max(roomHeight, 1e-6) }),
+      hasMetricFloor: unit === 'm' && Number.isFinite(floorY) && roomHeight > 0,
       extent,
       inspectBox: new THREE.Box3(min.clone().subScalar(extent * INSPECT_MARGIN), max.clone().addScalar(extent * INSPECT_MARGIN)),
     };
+    if (this.mode === 'walk') {
+      this.walk.configure(this.navigation.limits, { eyeHeight: baseY + this.navigation.eyeHeight, roomExtent: extent });
+    }
+  }
+
+  get walkEyeHeightMeters() {
+    return this.navigation?.hasMetricFloor ? this.navigation.eyeHeight : null;
+  }
+
+  setWalkEyeHeightMeters(meters) {
+    if (this.walkEyeHeightMeters === null) throw new ViewerError('NO_METRIC_FLOOR', 'La altura en centímetros requiere escala métrica y un suelo reconstruido.');
+    const { baseY, roomHeight } = this.navigation;
+    if (!Number.isFinite(meters) || meters <= 0 || meters >= roomHeight) {
+      throw new ViewerError('INVALID_EYE_HEIGHT', 'Introduce una altura en centímetros entre el piso y el techo del modelo.');
+    }
+    this.navigation.eyeHeight = meters;
+    if (this.mode === 'walk') this.walk.setEyeHeight(baseY + meters);
+  }
+
+  _startWalk() {
+    const { limits, baseY, eyeHeight, extent } = this.navigation;
+    this.walk.enter(limits, { eyeHeight: baseY + eyeHeight, roomExtent: extent });
   }
 
   _enforceInspectLimits() {
@@ -155,12 +184,12 @@ export class ModelViewer {
     if (!this.model || !this.navigation) throw new ViewerError('NO_MODEL', 'No hay un modelo cargado para recorrer.');
     this._saved = { position: this.camera.position.clone(), target: this.controls.target.clone(), near: this.camera.near, far: this.camera.far };
     this.controls.enabled = false;
-    const { limits, unit, roomHeight, extent } = this.navigation;
+    const { extent } = this.navigation;
     this.camera.fov = WALK_FOV;
     this.camera.near = Math.max(extent * 0.002, 1e-6);
     this.camera.far = extent * 10;
     this.camera.updateProjectionMatrix();
-    this.walk.enter(limits, { eyeHeight: eyeHeightFor({ unit, roomHeight }) + limits.bounds.min[1], roomExtent: extent });
+    this._startWalk();
   }
 
   _leaveWalk() {
@@ -215,6 +244,15 @@ export class ModelViewer {
     const structure = object.getObjectByName('structure') ?? null;
     const detail = object.getObjectByName('detail') ?? null;
     this.layers = { structure, detail };
+    const flatColor = structure?.isMesh ? structure.geometry.getAttribute('_flat_color') : null;
+    if (flatColor && structure.material.map) {
+      const photoMaterial = structure.material;
+      const flatMaterial = photoMaterial.clone();
+      flatMaterial.map = null;
+      flatMaterial.vertexColors = true;
+      structure.geometry.setAttribute('color', flatColor);
+      this.structurePhotos = { mesh: structure, photoMaterial, flatMaterial };
+    }
     this.layerView = structure && detail ? 'structure' : structure ? 'structure' : detail ? 'detail' : 'all';
     if (structure && detail) {
       structure.visible = true;
@@ -240,10 +278,51 @@ export class ModelViewer {
     this.stats = collectStats(this.model);
   }
 
+  /** Render estático para la portada local de un modelo abierto en iOS. */
+  createThumbnail() {
+    const source = this.renderer.domElement;
+    if (!this.model || !source.width || !source.height) return null;
+    const ratio = Math.min(1, 384 / Math.max(source.width, source.height));
+    const preview = document.createElement('canvas');
+    preview.width = Math.max(1, Math.round(source.width * ratio));
+    preview.height = Math.max(1, Math.round(source.height * ratio));
+    const context = preview.getContext('2d');
+    if (!context) return null;
+    // Capturar inmediatamente tras dibujar: WebGL puede descartar el búfer al componer la página.
+    this.renderer.render(this.scene, this.camera);
+    context.drawImage(source, 0, 0, preview.width, preview.height);
+    return preview.toDataURL('image/jpeg', 0.8).split(',')[1] || null;
+  }
+
+  hasStructurePhotos() {
+    return Boolean(this.structurePhotos);
+  }
+
+  configureSurfaceFinishes(spatial) {
+    this.surfaceFinishes?.dispose();
+    this.surfaceFinishes = SurfaceFinishes.from(this.layers?.structure, spatial);
+    return this.surfaceFinishes;
+  }
+
+  setStructurePhotos(enabled) {
+    if (!this.structurePhotos) return;
+    const photos = this.structurePhotos;
+    const material = enabled ? photos.photoMaterial : photos.flatMaterial;
+    if (this.surfaceFinishes) this.surfaceFinishes.setBase(material);
+    else photos.mesh.material = material;
+  }
+
   clearModel() {
     if (!this.model) return;
     if (this.mode === 'walk') this.setMode('inspect');
     this.scene.remove(this.model);
+    this.surfaceFinishes?.dispose();
+    this.surfaceFinishes = null;
+    if (this.structurePhotos) {
+      this.setStructurePhotos(true);
+      this.structurePhotos.flatMaterial.dispose();
+      this.structurePhotos = null;
+    }
     disposeObject(this.model);
     this.model = null;
     this.layers = null;
@@ -264,9 +343,8 @@ export class ModelViewer {
     if (!this.model) return;
     if (this.mode === 'walk') {
       // En el recorrido, "reencuadrar" vuelve al punto de partida.
-      const { limits, unit, roomHeight, extent } = this.navigation;
       this.walk.leave();
-      this.walk.enter(limits, { eyeHeight: eyeHeightFor({ unit, roomHeight }) + limits.bounds.min[1], roomExtent: extent });
+      this._startWalk();
       return;
     }
     const box = new THREE.Box3().setFromObject(this.model);
@@ -331,9 +409,17 @@ function collectStats(root) {
 
 /** @param {THREE.Object3D} root */
 function disposeObject(root) {
+  const textures = new Set();
   root.traverse((child) => {
     child.geometry?.dispose?.();
     const materials = Array.isArray(child.material) ? child.material : child.material ? [child.material] : [];
-    for (const material of materials) material.dispose?.();
+    for (const material of materials) {
+      if (material.map) textures.add(material.map);
+      material.dispose?.();
+    }
   });
+  for (const texture of textures) {
+    texture.dispose();
+    texture.image?.close?.();
+  }
 }

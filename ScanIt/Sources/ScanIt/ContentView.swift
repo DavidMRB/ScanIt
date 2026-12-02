@@ -1,49 +1,114 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct ContentView: View {
     @State private var session = ScanSession()
     @State private var flow = ScanProcessingFlow()
     #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
     @State private var capture = ARFrameCapture()
+    @State private var showTechnicalDetails = false
+    @State private var guideCollapsed = false
+    @State private var confirmLeaveCapture = false
+    @State private var showsScanLibrary = false
     #endif
 
     var body: some View {
-        Group {
-            switch session.phase {
-            case .start:
-                startScreen
-            case .metricReference:
-                MetricReferenceView(reference: session.metricReference) { session.advance() }
-            case .guidedCapture:
-                #if os(iOS)
-                captureScreen
-                #else
-                EmptyView()
-                #endif
-            case .review:
-                #if os(iOS)
-                ReviewView(frames: capture.acceptedFrames, decision: session.metricReference.decision,
-                           onConfirm: { mode, alignWalls in submit(mode: mode, alignWalls: alignWalls) }, onDiscard: repeatCapture)
-                #else
-                EmptyView()
-                #endif
-            case .upload:
-                UploadView(flow: flow, onRepeatCapture: repeatCapture)
-            case .processing:
-                ProcessingView(flow: flow, onRepeatCapture: repeatCapture)
-            case .result:
-                ResultView(flow: flow, onFinish: restart)
-            }
-        }
+        currentScreen
         // En el contenedor (no en cada vista) para no perder cambios de etapa
         // que ocurran justo al cambiar de fase.
         .onChange(of: flow.step) { _, step in advanceSession(for: step) }
+        .environment(\.scanItBack, session.previousPhase == nil ? nil : { requestBack() })
+        #if os(iOS)
+        .onChange(of: keepsScreenAwake, initial: true) { _, keepAwake in
+            UIApplication.shared.isIdleTimerDisabled = keepAwake
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .fullScreenCover(isPresented: $showsScanLibrary) {
+            ScanLibraryView(library: flow.library)
+        }
+        .confirmationDialog("¿Salir de la captura?", isPresented: $confirmLeaveCapture, titleVisibility: .visible) {
+            Button("Salir y descartar", role: .destructive) { leaveCapture() }
+            Button("Seguir escaneando", role: .cancel) {}
+        } message: {
+            Text("Los frames capturados hasta ahora se perderán.")
+        }
+        #endif
         .scanItScreen()
         // Los diseños son solo en claro: se fija para que la paleta no dependa del modo del sistema.
         .preferredColorScheme(.light)
     }
 
-    /// Inicio (diseño «Inicio»). No hay lista de espacios guardados: no está en el MVP.
+    @ViewBuilder
+    private var currentScreen: some View {
+        switch session.phase {
+        case .start:
+            startScreen
+        case .metricReference:
+            MetricReferenceView(reference: session.metricReference) {
+                if flow.captureNeedsMoreFrames { flow.reset() }
+                session.advance()
+            }
+        case .guidedCapture:
+            #if os(iOS)
+            captureScreen
+            #else
+            EmptyView()
+            #endif
+        case .review:
+            #if os(iOS)
+            reviewScreen
+            #else
+            EmptyView()
+            #endif
+        case .upload:
+            UploadView(flow: flow, onRepeatCapture: repeatCapture)
+        case .processing:
+            ProcessingView(flow: flow, onRepeatCapture: repeatCapture, onContinueCapture: continueCapture,
+                           onAbandonCapture: restart)
+        case .result:
+            ResultView(flow: flow, onFinish: restart)
+        }
+    }
+
+    #if os(iOS)
+    private var keepsScreenAwake: Bool {
+        guard scenePhase == .active else { return false }
+        if session.phase == .guidedCapture { return capture.isRunning }
+        switch flow.step {
+        case .preparing, .uploadingCheckSubset, .uploading, .startingJob, .processing:
+            return true
+        case .idle, .referenceReview, .finished, .failed:
+            return false
+        }
+    }
+
+    private var reviewScreen: ReviewView {
+        let continuing = flow.captureNeedsMoreFrames
+        let continueAction: (() -> Void)?
+        if continuing {
+            continueAction = { continueCapture() }
+        } else {
+            continueAction = nil
+        }
+        return ReviewView(frames: capture.acceptedFrames, decision: session.metricReference.decision,
+                          previousAttemptFrameCount: continuing ? flow.totalCount : nil,
+                          mode: flow.modelMode, alignWalls: flow.alignWalls,
+                          onConfirm: { mode, alignWalls in
+                              submit(mode: mode, alignWalls: alignWalls)
+                          },
+                          onContinueCapture: continueAction,
+                          onDiscard: {
+                              if continuing { restart() } else { repeatCapture() }
+                          })
+    }
+    #endif
+
+    /// Inicio y entrada al historial local de este iPhone.
     private var startScreen: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -62,6 +127,12 @@ struct ContentView: View {
                         Label("Nuevo escaneo", systemImage: "viewfinder")
                     }
                     .buttonStyle(.scanItPrimary)
+                    #if os(iOS)
+                    Button { showsScanLibrary = true } label: {
+                        Label("Mis escaneos", systemImage: "square.stack.3d.up")
+                    }
+                    .buttonStyle(.scanItSecondary)
+                    #endif
                 }
                 .scanItCard()
                 VStack(alignment: .leading, spacing: 12) {
@@ -92,7 +163,24 @@ struct ContentView: View {
         }
     }
 
+    /// «Atrás» de la barra superior. En la captura con frames pide confirmación.
+    private func requestBack() {
+        #if os(iOS)
+        if session.phase == .guidedCapture, capture.isRunning || !capture.acceptedFrames.isEmpty {
+            confirmLeaveCapture = true
+            return
+        }
+        #endif
+        session.goBack()
+    }
+
     #if os(iOS)
+    /// Sale de la captura: detiene la sesión de cámara y vuelve a la fase anterior.
+    private func leaveCapture() {
+        if capture.isRunning { capture.stop() }
+        session.goBack()
+    }
+
     /// Confirma la revisión: sube los frames aceptados y sigue el job con el modo de modelo elegido.
     private func submit(mode: ModelMode, alignWalls: Bool) {
         flow.start(frames: capture.acceptedFrames, reference: session.metricReference, mode: mode,
@@ -107,6 +195,14 @@ struct ContentView: View {
     private func repeatCapture() {
         flow.reset()
         session.restartCapture()
+    }
+
+    private func continueCapture() {
+        #if os(iOS)
+        guard flow.captureNeedsMoreFrames else { return }
+        capture.resume(additionalPass: session.phase == .processing)
+        session.continueCapture()
+        #endif
     }
 
     /// Vuelve al inicio con un escaneo completamente nuevo.
@@ -140,7 +236,7 @@ struct ContentView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 8)
             ZStack {
-                ARPreviewView(session: capture.session)
+                ARPreviewView(session: capture.session, coverage: capture.coverage)
                     .background(Theme.dark)
                 VStack(spacing: 0) {
                     captureStatsBar(g)
@@ -168,6 +264,10 @@ struct ContentView: View {
                 statColumn("Aceptados", "\(g.acceptedCount)")
                 statColumn("Rechazados", "\(g.rejectedCount)")
                 statColumn("Zona", CaptureZone.displayName(g.currentZone))
+                // Los sectores solo cuentan en la etapa de habitación.
+                if g.stage == .room && !g.wallSectorCounts.isEmpty {
+                    CoverageMapView(snapshot: g, compact: true)
+                }
             }
         }
         .padding(12)
@@ -190,9 +290,9 @@ struct ContentView: View {
     }
 
     private func captureGuideCard(_ g: GuidanceSnapshot, usesReference: Bool, inReferenceStage: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+        // La tarjeta mide lo que ocupa su contenido. Solo si no cabe en 240 pt (p. ej. con los
+        // detalles desplegados) pasa a ser desplazable; así no queda espacio en blanco.
+        let info = VStack(alignment: .leading, spacing: 10) {
                     // Con referencia, las etapas (marcadores → habitación) las muestra el panel.
                     if usesReference {
                         if inReferenceStage {
@@ -212,12 +312,7 @@ struct ContentView: View {
                         Text(instructionText(g.instruction, canFinish: g.canFinish))
                             .font(Theme.serif(.headline))
                     }
-                    if !inReferenceStage {
-                        sectorCoverage(g)
-                    }
-                    Text("en cola descartados: \(capture.droppedFrameCount)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(Theme.muted)
+                    technicalDetails(g, showCoverage: !inReferenceStage)
                     if let error = capture.lastError {
                         Text("error: \(String(describing: error))")
                             .font(Theme.serif(.footnote))
@@ -230,6 +325,20 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+        if guideCollapsed {
+            return AnyView(collapsedGuideBar(g, usesReference: usesReference, inReferenceStage: inReferenceStage))
+        }
+        return AnyView(VStack(alignment: .leading, spacing: 10) {
+            Button { withAnimation(.snappy) { guideCollapsed = true } } label: {
+                Image(systemName: "chevron.compact.down")
+                    .font(.title3)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+            }
+            .accessibilityLabel("Ocultar guía")
+            ViewThatFits(in: .vertical) {
+                info
+                ScrollView { info }
             }
             .frame(maxHeight: 240)
             if capture.isRunning && inReferenceStage {
@@ -249,19 +358,76 @@ struct ContentView: View {
             }
         }
         .padding(14)
+        .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.corner + 4)))
+    }
+
+    /// Guía plegada: solo el botón para desplegarla y el de iniciar/terminar, para ver más cámara.
+    private func collapsedGuideBar(_ g: GuidanceSnapshot, usesReference: Bool, inReferenceStage: Bool) -> some View {
+        VStack(spacing: 8) {
+            if capture.isRunning && inReferenceStage {
+                Button("Continuar con la habitación") { capture.beginRoomStage() }
+                    .buttonStyle(.scanItPrimary)
+                    .disabled(!g.canContinueToRoom)
+            }
+            HStack(spacing: 10) {
+                Button { withAnimation(.snappy) { guideCollapsed = false } } label: {
+                    Image(systemName: "chevron.compact.up")
+                        .font(.title3)
+                        .foregroundStyle(Theme.primary)
+                        .frame(width: 48, height: 48)
+                        .background(Theme.chip, in: RoundedRectangle(cornerRadius: Theme.corner))
+                }
+                .accessibilityLabel("Mostrar guía")
+                if capture.isRunning && inReferenceStage {
+                    startStopButton(usesReference: usesReference).buttonStyle(.scanItSecondary)
+                } else {
+                    startStopButton(usesReference: usesReference).buttonStyle(.scanItPrimary)
+                }
+            }
+            if !capture.isRunning && g.canFinish {
+                Button("Revisar y enviar") { session.advance() }
+                    .buttonStyle(.scanItSecondary)
+            }
+        }
+        .padding(10)
         .background(Color.white, in: RoundedRectangle(cornerRadius: Theme.corner + 4))
     }
 
     private func startStopButton(usesReference: Bool) -> some View {
-        Button(capture.isRunning ? "Terminar captura" : "Iniciar captura") {
+        let startLabel = flow.captureNeedsMoreFrames ? "Seguir escaneando" : "Iniciar captura"
+        return Button(capture.isRunning ? "Terminar captura" : startLabel) {
             if capture.isRunning {
                 capture.stop()
+            } else if flow.captureNeedsMoreFrames {
+                capture.resume()
             } else {
                 capture.requiresHeight = session.requiresHeight
                 capture.startsWithReference = usesReference
                 Task { try? await capture.start() }
             }
         }
+    }
+
+    /// Datos de diagnóstico, ocultos por defecto: el recorrido se guía con el texto y el
+    /// color de la cámara. Se despliegan solo si el usuario los pide.
+    private func technicalDetails(_ g: GuidanceSnapshot, showCoverage: Bool) -> some View {
+        DisclosureGroup("Detalles técnicos", isExpanded: $showTechnicalDetails) {
+            VStack(alignment: .leading, spacing: 6) {
+                if showCoverage {
+                    sectorCoverage(g)
+                    let d = capture.coverage.diagnostics
+                    Text("planos: \(d.planeAnchors) · celdas pintadas: \(d.paintedCells) · rayos con impacto: \(d.lastRayHits)/\(d.lastRays)")
+                        .font(.caption.monospaced())
+                }
+                Text("en cola descartados: \(capture.droppedFrameCount)")
+                    .font(.caption.monospaced())
+            }
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(Theme.serif(.footnote, weight: .semibold))
+        .foregroundStyle(Theme.muted)
+        .tint(Theme.muted)
     }
 
     /// Cobertura por sectores de orientación (no son paredes: el iPhone no las detecta).

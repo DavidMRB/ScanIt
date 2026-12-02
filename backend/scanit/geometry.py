@@ -106,6 +106,16 @@ def estimate_gravity_rotation(images: list[dict[str, Any]], frames: list[dict[st
     return g, {"frames_used": len(rotations), "mean_deg": float(angles.mean()), "max_deg": float(angles.max())}
 
 
+def validate_gravity_rotation(images: list[dict[str, Any]], frames: list[dict[str, Any]],
+                              settings: Settings) -> tuple[np.ndarray, dict]:
+    rotation, spread = estimate_gravity_rotation(images, frames)
+    if spread["mean_deg"] > settings.gravity_max_mean_spread_deg:
+        raise PipelineError("GRAVITY_INCONSISTENT",
+                            f"Las orientaciones ARKit y COLMAP no son coherentes (dispersión media "
+                            f"{spread['mean_deg']:.1f}°, máximo {settings.gravity_max_mean_spread_deg}°).")
+    return rotation, spread
+
+
 # --- Utilidades ------------------------------------------------------------
 
 def robust_diagonal(points: np.ndarray) -> float:
@@ -249,11 +259,7 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
                             f"La nube tiene {len(points)} puntos (mínimo {settings.geometry_min_points}).")
 
     # 1. Orientación (gravedad) y escala.
-    g, spread = estimate_gravity_rotation(images, frames)
-    if spread["mean_deg"] > settings.gravity_max_mean_spread_deg:
-        raise PipelineError("GRAVITY_INCONSISTENT",
-                            f"Las orientaciones ARKit y COLMAP no son coherentes (dispersión media "
-                            f"{spread['mean_deg']:.1f}°, máximo {settings.gravity_max_mean_spread_deg}°).")
+    g, spread = validate_gravity_rotation(images, frames, settings)
     factor = scale_factor if scale_factor else 1.0
     pts = factor * (points @ g.T)
     # Centros de cámara en el mismo sistema que la nube; están dentro de la

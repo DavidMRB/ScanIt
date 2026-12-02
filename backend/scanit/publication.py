@@ -41,6 +41,8 @@ solo se marca `PUBLISHED` cuando ambos objetos existen con el tamaño esperado.
 from __future__ import annotations
 
 import argparse
+import fcntl
+from contextlib import contextmanager
 import json
 import logging
 import os
@@ -82,7 +84,9 @@ class StorageBackend(Protocol):
     """Proveedor de object storage. R2 es la implementación actual; la interfaz
     mantiene el proveedor reemplazable."""
 
-    def upload(self, key: str, local_path: Path, content_type: str) -> None: ...
+    def upload(self, key: str, local_path: Path, content_type: str, *, created_at: str | None = None) -> None: ...
+
+    def delete(self, key: str) -> None: ...
 
     def verify(self, key: str, size_bytes: int) -> None:
         """Lanza `PublicationError` si el objeto no existe o su tamaño no coincide."""
@@ -128,10 +132,11 @@ class R2Storage:
                     response_checksum_validation="when_required"))
         self._client = client
 
-    def upload(self, key: str, local_path: Path, content_type: str) -> None:
-        self._client.upload_file(
-            str(local_path), self.bucket, key,
-            ExtraArgs={"ContentType": content_type, "CacheControl": "private, max-age=0, no-transform"})
+    def upload(self, key: str, local_path: Path, content_type: str, *, created_at: str | None = None) -> None:
+        args: dict[str, Any] = {"ContentType": content_type, "CacheControl": "private, max-age=0, no-transform"}
+        if created_at is not None:
+            args["Metadata"] = {"created-at": created_at}
+        self._client.upload_file(str(local_path), self.bucket, key, ExtraArgs=args)
 
     def verify(self, key: str, size_bytes: int) -> None:
         try:
@@ -146,6 +151,9 @@ class R2Storage:
     def presigned_get_url(self, key: str, expires_in: int) -> str:
         return self._client.generate_presigned_url(
             "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires_in, HttpMethod="GET")
+
+    def delete(self, key: str) -> None:
+        self._client.delete_object(Bucket=self.bucket, Key=key)
 
     def apply_cors(self, origins: tuple[str, ...], max_age_seconds: int) -> None:
         self._client.put_bucket_cors(Bucket=self.bucket,
@@ -208,8 +216,24 @@ def _error(exc: Exception) -> tuple[str, str]:
     return "R2_UPLOAD_FAILED", describe_error(exc)
 
 
+@contextmanager
+def _publication_lock(settings: Settings, scan_id: str):
+    """Serializa las mutaciones de R2 por escaneo entre API, worker y CLI."""
+    directory = settings.scan_dir(scan_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".publication.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def publish_job(store: JobStore, settings: Settings, scan_id: str, job_id: str,
                 storage: StorageBackend | None) -> PublicationOutcome:
+    with _publication_lock(settings, scan_id):
+        return _publish_job(store, settings, scan_id, job_id, storage)
+
+
+def _publish_job(store: JobStore, settings: Settings, scan_id: str, job_id: str,
+                 storage: StorageBackend | None) -> PublicationOutcome:
     """Sube `model.glb`, lo verifica, sube `result.json` (con `publication_status =
     PUBLISHED`), lo verifica y solo entonces marca el escaneo `PUBLISHED`. Nunca
     lanza: devuelve el resultado y deja registrado el estado. Reintentar es
@@ -223,11 +247,11 @@ def publish_job(store: JobStore, settings: Settings, scan_id: str, job_id: str,
         if not glb.is_file() or not result_file.is_file():
             raise PublicationError("ARTIFACTS_MISSING", f"Faltan model.glb o result.json en {output}.")
         model = model_info(scan_id, glb)
-        storage.upload(model_key, glb, GLB_CONTENT_TYPE)
-        storage.verify(model_key, model["size_bytes"])          # el resultado nunca apunta a un GLB ausente
         result = assemble_result(store, settings, scan_id, job_id, model, PublicationStatus.PUBLISHED.value)
+        storage.upload(model_key, glb, GLB_CONTENT_TYPE, created_at=result["created_at"])
+        storage.verify(model_key, model["size_bytes"])          # el resultado nunca apunta a un GLB ausente
         pending.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-        storage.upload(result_key, pending, JSON_CONTENT_TYPE)
+        storage.upload(result_key, pending, JSON_CONTENT_TYPE, created_at=result["created_at"])
         storage.verify(result_key, pending.stat().st_size)
         os.replace(pending, result_file)
     except Exception as exc:  # noqa: BLE001 - se registra con un código explícito
@@ -247,7 +271,29 @@ def _write_result(path: Path, result: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def delete_publication(store: JobStore, settings: Settings, scan_id: str, job_id: str,
+                       storage: StorageBackend) -> None:
+    with _publication_lock(settings, scan_id):
+        # Se dejan de emitir URLs antes de iniciar el borrado, también si se interrumpe.
+        store.save_publication(scan_id, job_id, PublicationStatus.FAILED,
+                               ("R2_DELETE_PENDING", "El borrado en Cloudflare está pendiente."))
+        try:
+            storage.delete(storage_key(scan_id, MODEL_NAME))
+            storage.delete(storage_key(scan_id, RESULT_NAME))
+        except Exception as exc:  # noqa: BLE001
+            message = f"No se pudo completar el borrado en Cloudflare ({describe_error(exc)}). Vuelve a intentarlo."
+            store.save_publication(scan_id, job_id, PublicationStatus.FAILED, ("R2_DELETE_FAILED", message))
+            raise PublicationError("R2_DELETE_FAILED", message) from exc
+        store.save_publication(scan_id, job_id, PublicationStatus.NOT_PUBLISHED)
+        _refresh_result(store, settings, scan_id, None)
+
+
 def refresh_result(store: JobStore, settings: Settings, scan_id: str, storage: StorageBackend | None) -> None:
+    with _publication_lock(settings, scan_id):
+        _refresh_result(store, settings, scan_id, storage)
+
+
+def _refresh_result(store: JobStore, settings: Settings, scan_id: str, storage: StorageBackend | None) -> None:
     """Regenera `result.json` (p. ej. tras registrar `m_real`). Si el escaneo
     está publicado, vuelve a subir solo `result.json`. Un fallo de subida deja
     `publication_status = FAILED` con el error registrado; la reconstrucción no se
@@ -270,7 +316,8 @@ def refresh_result(store: JobStore, settings: Settings, scan_id: str, storage: S
             pending = result_file.with_suffix(".json.pending")
             pending.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
             try:
-                storage.upload(storage_key(scan_id, RESULT_NAME), pending, JSON_CONTENT_TYPE)
+                storage.upload(storage_key(scan_id, RESULT_NAME), pending, JSON_CONTENT_TYPE,
+                               created_at=result["created_at"])
                 storage.verify(storage_key(scan_id, RESULT_NAME), pending.stat().st_size)
             except Exception as exc:  # noqa: BLE001
                 pending.unlink(missing_ok=True)

@@ -105,6 +105,34 @@ describe('capas del modelo (modo estructura / detalle)', () => {
   });
 });
 
+it('alterna las fotos de Estructura con sus colores planos y libera la textura', () => {
+  const { viewer } = makeViewer();
+  const scene = new THREE.Group();
+  const geometry = new THREE.BoxGeometry(4, 2, 3);
+  const flatColor = new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 3).fill(0.8), 3);
+  geometry.setAttribute('_flat_color', flatColor);
+  const texture = new THREE.Texture();
+  const dispose = vi.spyOn(texture, 'dispose');
+  const photoMaterial = new THREE.MeshBasicMaterial({ map: texture });
+  const structure = new THREE.Mesh(geometry, photoMaterial);
+  structure.name = 'structure';
+  scene.add(structure);
+
+  viewer.setModel(scene);
+  expect(viewer.hasStructurePhotos()).toBe(true);
+  expect(structure.material).toBe(photoMaterial);
+  viewer.setStructurePhotos(false);
+  expect(structure.material.map).toBeNull();
+  expect(structure.material.vertexColors).toBe(true);
+  expect(geometry.attributes.color).toBe(flatColor);
+  viewer.setStructurePhotos(true);
+  expect(structure.material).toBe(photoMaterial);
+  viewer.setStructurePhotos(false);
+  viewer.clearModel();
+  expect(viewer.hasStructurePhotos()).toBe(false);
+  expect(dispose).toHaveBeenCalledOnce();
+});
+
 describe('ModelViewer', () => {
   it('se inicializa con escena, cámara, luces, controles y bucle de render', () => {
     const { viewer, renderer, container } = makeViewer();

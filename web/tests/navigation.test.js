@@ -236,6 +236,21 @@ describe('ModelViewer: modos y límites', () => {
     expect(viewer.camera.position.y).toBeCloseTo(3 * 0.64);
   });
 
+  it('mide la altura de ojos desde la superficie de suelo y limita por el techo reconstruido', async () => {
+    const viewer = await loaded();
+    viewer.setNavigation({
+      bounds: { min: [0, -0.5, 0], max: [4, 4, 5] },
+      floorPolygon: square.map(([x, , z]) => [x, 0.5, z]),
+      ceilingY: 3,
+      unit: 'm',
+    });
+    viewer.setMode('walk');
+    viewer.setWalkEyeHeightMeters(1.55);
+    expect(viewer.camera.position.y).toBeCloseTo(2.05);
+    expect(() => viewer.setWalkEyeHeightMeters(2.5)).toThrow(/piso y el techo/);
+    expect(viewer.walkEyeHeightMeters).toBe(1.55);
+  });
+
   it('"Reencuadrar" en el recorrido vuelve al punto de partida', async () => {
     const viewer = await loaded();
     viewer.setNavigation({ bounds: { min: [0, 0, 0], max: [4, 2.5, 5] }, floorPolygon: square, unit: 'm' });

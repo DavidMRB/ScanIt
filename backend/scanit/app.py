@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -18,13 +19,16 @@ from pydantic import ValidationError
 from . import aruco, aruco_sheet, reference_check
 from .colmap import validate_job_parameters
 from .config import Settings
+from .deletion import authorize_deletion, parse_public_key
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .measurements import apply_references
-from .publication import (StorageBackend, current_artifacts, refresh_result, storage_from_settings,
+from .publication import (PublicationError, StorageBackend, current_artifacts, delete_publication, refresh_result, storage_from_settings,
                           with_presigned_urls)
 from .schemas import (
     FrameBatchMetadata,
     FrameBatchResponse,
+    FinishDesign,
+    FinishDesignUpdate,
     JobResponse,
     MeasurementReference,
     MeasurementReferenceCreate,
@@ -32,6 +36,7 @@ from .schemas import (
     MetricReferenceRequest,
     ModelsResponse,
     ProcessRequest,
+    PublicationDeleteProof,
     ReferenceCheckRequest,
     ReferenceCheckResponse,
     ScanCreate,
@@ -137,7 +142,8 @@ def calibration_board_sheet(
 @router.post("/scans", response_model=ScanResponse, status_code=201)
 def create_scan(body: ScanCreate, request: Request) -> ScanResponse:
     store = _store(request)
-    scan = store.create_scan(body.device_model, body.ios_version, body.capture_method.value)
+    key = parse_public_key(body.deletion_public_key) if body.deletion_public_key is not None else None
+    scan = store.create_scan(body.device_model, body.ios_version, body.capture_method.value, key)
     logger.info("Escaneo creado: %s", scan["scan_id"])
     return _scan_response(store, scan)
 
@@ -384,6 +390,24 @@ def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, re
     return reference
 
 
+@router.delete("/scans/{scan_id}/publication")
+def remove_publication(scan_id: str, proof: PublicationDeleteProof, request: Request) -> dict[str, PublicationStatus]:
+    store, settings = _store(request), _settings(request)
+    _scan_or_404(store, scan_id)
+    authorize_deletion(store, scan_id, proof, settings.deletion_proof_lifetime_seconds)
+    job = store.completed_job(scan_id)
+    if job is None:
+        raise conflict("MODEL_NOT_READY", "El escaneo aún no tiene un job completado.")
+    storage = request.app.state.storage
+    if storage is None:
+        raise ApiError(503, "STORAGE_NOT_CONFIGURED", "Este backend no tiene Cloudflare R2 configurado.")
+    try:
+        delete_publication(store, settings, scan_id, job["job_id"], storage)
+    except PublicationError as exc:
+        raise ApiError(502, exc.error_code, exc.message) from exc
+    return {"publication_status": PublicationStatus.NOT_PUBLISHED}
+
+
 @router.get("/scans/{scan_id}/models", response_model=ModelsResponse)
 def get_models(scan_id: str, request: Request) -> ModelsResponse:
     """Artefactos del job, identificados por `storage_key`. Si el escaneo está
@@ -406,8 +430,49 @@ def get_models(scan_id: str, request: Request) -> ModelsResponse:
     publication = store.get_publication(scan_id)
     error = publication and publication["error_code"] and {
         "error_code": publication["error_code"], "message": publication["error_message"]}
-    return ModelsResponse(scan_id=scan_id, publication_status=status, job_id=job["job_id"],
-                          artifacts=artifacts, publication_error=error or None)
+    return ModelsResponse(scan_id=scan_id, created_at=scan["created_at"], publication_status=status, job_id=job["job_id"],
+                          artifacts=artifacts, publication_error=error or None,
+                          finish_design=FinishDesign.model_validate(store.get_finish_design(scan_id, job["job_id"])))
+
+
+@router.put("/scans/{scan_id}/finishes", response_model=FinishDesign)
+def save_finishes(scan_id: str, body: FinishDesignUpdate, request: Request) -> FinishDesign:
+    store = _store(request)
+    _scan_or_404(store, scan_id)
+    job = store.completed_job(scan_id)
+    if job is None:
+        raise not_found("MODEL_NOT_READY", "El escaneo todavía no tiene un modelo procesado.")
+    if job["job_id"] != body.job_id:
+        raise conflict("FINISH_DESIGN_CONFLICT", "El modelo cambió. Recárgalo para consultar el diseño actual.")
+    if job["parameters"].get("model_mode") not in {"structure", "both"}:
+        raise conflict("STRUCTURE_NOT_AVAILABLE", "El escaneo no tiene una capa de Estructura.")
+    path = _settings(request).scan_dir(scan_id) / "jobs" / body.job_id / "output" / "result.json"
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        supported = {surface["id"] for surface in result["spatial_result"]["surfaces"]}
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise conflict("FINISH_GEOMETRY_UNAVAILABLE", "No se pudieron leer las superficies del escaneo.") from exc
+    unknown = body.surfaces.keys() - supported
+    if unknown:
+        raise bad_request("UNKNOWN_FINISH_SURFACE", f"El escaneo no contiene estas superficies: {', '.join(sorted(unknown))}.")
+    surfaces = {sid: finish.model_dump() for sid, finish in body.surfaces.items() if finish.texture or finish.color}
+    revision = store.save_finish_design(scan_id, body.job_id, body.revision, surfaces)
+    if revision is None:
+        raise conflict("FINISH_DESIGN_CONFLICT", "Otro visor guardó cambios. Recarga el escaneo para consultar el diseño actual.")
+    return FinishDesign(revision=revision, surfaces=surfaces)
+
+
+class ViewerCORS:
+    """Los orígenes del visor pueden editar acabados, además de consultar modelos."""
+
+    def __init__(self, app, *, origins, max_age):
+        options = {"allow_origins": list(origins), "allow_credentials": False, "max_age": max_age}
+        self.read = CORSMiddleware(app, **options, allow_methods=["GET"])
+        self.finish = CORSMiddleware(app, **options, allow_methods=["GET", "PUT"], allow_headers=["Content-Type"])
+
+    async def __call__(self, scope, receive, send):
+        is_finish = scope["type"] == "http" and re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/finishes", scope["path"])
+        await (self.finish if is_finish else self.read)(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, storage: StorageBackend | None = None) -> FastAPI:
@@ -422,11 +487,9 @@ def create_app(settings: Settings | None = None, storage: StorageBackend | None 
     app.state.store = JobStore(settings.db_path, settings.max_job_log_chars)
     install_error_handlers(app)
     if settings.viewer_origins:
-        # El visor web (otro origen) consulta `GET /models` desde el navegador. Solo
-        # lectura y solo desde los orígenes configurados; nunca `*` ni credenciales.
+        # Acceso del navegador desde los orígenes configurados, sin comodines ni credenciales.
         if any("*" in origin for origin in settings.viewer_origins):
             raise ValueError("SCANIT_VIEWER_ORIGINS no admite comodines.")
-        app.add_middleware(CORSMiddleware, allow_origins=list(settings.viewer_origins), allow_methods=["GET"],
-                           allow_headers=[], allow_credentials=False, max_age=settings.cors_max_age_seconds)
+        app.add_middleware(ViewerCORS, origins=settings.viewer_origins, max_age=settings.cors_max_age_seconds)
     app.include_router(router)
     return app

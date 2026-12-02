@@ -79,6 +79,13 @@ struct GuidanceSnapshot: Sendable {
     var floorCount = 0
     var ceilingCount = 0
     var currentZone = ""
+    /// Rumbo actual del iPhone en grados (`atan2(forward.x, -forward.z)`, mundo ARKit),
+    /// 0 = -Z, positivo hacia +X. `nil` hasta evaluar el primer frame.
+    var currentYawDegrees: Double?
+    /// Frames aceptados que dan por cubierta una celda (`framesPerCellTarget`).
+    var cellTarget = 0
+    /// El techo cuenta para la cobertura (se pidió altura).
+    var requiresCeiling = false
     var stage: CaptureStage = .room
     /// Frames aceptados en la etapa de referencia.
     var referenceCount = 0
@@ -137,13 +144,16 @@ final class FrameSelector: @unchecked Sendable {
     private var ceilingCount = 0
     private var referenceCount = 0
     private var accepted = 0
+    private var passStartCount = 0
+    private var passCellCounts: [Cell: Int] = [:]
     private var rejected = 0
     private var recent: [Bool] = []   // true = rechazo por velocidad/desenfoque
     private var entries: [SelectionLogEntry] = []
     private var currentZone = ""
+    private var currentYawDegrees: Double?
     private var currentCell: Cell = .wall(0)
 
-    private enum Cell: Equatable { case wall(Int), floor, ceiling, reference }
+    private enum Cell: Hashable { case wall(Int), floor, ceiling, reference }
 
     init(configuration: SelectionConfiguration, requiresHeight: Bool, initialStage: CaptureStage = .room) {
         config = configuration
@@ -157,6 +167,15 @@ final class FrameSelector: @unchecked Sendable {
         lock.withLock { stage = .room }
     }
 
+    func beginAdditionalPass() {
+        lock.withLock {
+            passStartCount = accepted
+            passCellCounts.removeAll()
+            previousPose = nil
+            recent.removeAll()
+        }
+    }
+
     func evaluate(metadata m: CapturedFrameMetadata, quality q: FrameQuality) -> SelectionDecision {
         lock.withLock {
             let t = m.cameraTransform
@@ -164,6 +183,7 @@ final class FrameSelector: @unchecked Sendable {
             let zone = Self.label(cell)
             currentCell = cell
             currentZone = zone
+            currentYawDegrees = atan2(Double(-t[8]), Double(t[10])) * 180 / .pi
 
             var linear = 0.0
             var angular = 0.0
@@ -185,6 +205,7 @@ final class FrameSelector: @unchecked Sendable {
                 accepted += 1
                 lastAccepted = t
                 increment(cell)
+                passCellCounts[cell, default: 0] += 1
                 decision = .accepted(zone: zone)
             }
             recent.append(reason?.isTooFast ?? false)
@@ -210,6 +231,9 @@ final class FrameSelector: @unchecked Sendable {
                 floorCount: floorCount,
                 ceilingCount: ceilingCount,
                 currentZone: currentZone,
+                currentYawDegrees: currentYawDegrees,
+                cellTarget: config.framesPerCellTarget,
+                requiresCeiling: requiresHeight,
                 stage: stage,
                 referenceCount: referenceCount,
                 minReferenceFrames: config.minReferenceFrames,
@@ -229,7 +253,7 @@ final class FrameSelector: @unchecked Sendable {
 
     private func rejection(_ m: CapturedFrameMetadata, _ q: FrameQuality, _ cell: Cell,
                            _ linear: Double, _ angular: Double, _ t: [Float]) -> RejectionReason? {
-        if accepted >= config.maxAcceptedFrames { return .acceptedLimitReached }
+        if accepted - passStartCount >= config.maxAcceptedFrames { return .acceptedLimitReached }
         if m.trackingState != "normal" { return .trackingNotNormal }
         if m.imageWidth < config.minImageWidth { return .lowResolution }
         if linear > config.maxLinearSpeed { return .excessiveLinearSpeed }
@@ -244,7 +268,7 @@ final class FrameSelector: @unchecked Sendable {
         }
         if cell == .reference {
             if referenceCount >= config.maxReferenceFrames { return .referenceLimitReached }
-        } else if count(cell) >= config.maxFramesPerCell {
+        } else if passCellCounts[cell, default: 0] >= config.maxFramesPerCell {
             return .redundantZone
         }
         return nil
@@ -306,15 +330,6 @@ final class FrameSelector: @unchecked Sendable {
         let fraction = (yaw + .pi) / (2 * .pi)
         let sector = min(config.yawSectorCount - 1, Int(fraction * Double(config.yawSectorCount)))
         return .wall(sector)
-    }
-
-    private func count(_ cell: Cell) -> Int {
-        switch cell {
-        case .wall(let s): return wallCounts[s]
-        case .floor: return floorCount
-        case .ceiling: return ceilingCount
-        case .reference: return referenceCount
-        }
     }
 
     private func increment(_ cell: Cell) {

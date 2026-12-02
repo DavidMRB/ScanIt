@@ -3,10 +3,8 @@ import * as THREE from 'three';
 /**
  * Navegación virtual (modo recorrido) y límites básicos (Task 015).
  *
- * Todo se expresa en el sistema del modelo (`scanit-right-handed-y-up`, suelo en y = 0), sea
- * cual sea la unidad: las magnitudes que no son absolutas (altura de los ojos, velocidad,
- * márgenes) se derivan de la altura y la extensión de la habitación, así que valen también
- * sin escala métrica.
+ * Las posiciones se expresan en el sistema del modelo (`scanit-right-handed-y-up`),
+ * también cuando sus unidades son arbitrarias.
  */
 
 /** Altura de los ojos en metros (modelos con escala métrica). */
@@ -177,12 +175,25 @@ export class WalkController {
    * @param {WalkLimits} limits
    * @param {{ eyeHeight: number, roomExtent: number }} options
    */
-  enter(limits, { eyeHeight, roomExtent }) {
+  configure(limits, { eyeHeight, roomExtent }) {
     this.limits = limits;
-    this.eyeHeight = eyeHeight;
     this.speed = roomExtent / WALK_SECONDS_TO_CROSS;
+    this.setEyeHeight(eyeHeight);
+    if (this.active && !limits.contains(this.camera.position.x, this.camera.position.z)) {
+      const [x, z] = limits.startPoint();
+      this.camera.position.set(x, eyeHeight, z);
+    }
+  }
+
+  setEyeHeight(eyeHeight) {
+    this.eyeHeight = eyeHeight;
+    if (this.active) this.camera.position.y = eyeHeight;
+  }
+
+  enter(limits, options) {
+    this.configure(limits, options);
     const [x, z] = limits.startPoint();
-    this.camera.position.set(x, eyeHeight, z);
+    this.camera.position.set(x, this.eyeHeight, z);
     this.yaw = 0;         // yaw 0 mira hacia -z (convención del resultado: el avance de la cámara es -z)
     this.pitch = 0;
     this._applyRotation();
@@ -212,6 +223,10 @@ export class WalkController {
   _key(event, pressed) {
     const name = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r' }[event.code];
     if (!name) return;
+    if (event.target?.closest?.('input, textarea, select, [contenteditable]')) {
+      if (!pressed) this.keys.delete(name);
+      return;
+    }
     if (pressed) this.keys.add(name);
     else this.keys.delete(name);
     event.preventDefault?.();

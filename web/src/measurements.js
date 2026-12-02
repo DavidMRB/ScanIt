@@ -1,10 +1,11 @@
 /**
  * Mediciones de `result.json` (docs/specs/06-measurement-and-error.md y
  * `GET /measurements`, ya con `m_real` y error aplicados por el backend). Este módulo
- * solo las normaliza y las presenta: el visor no calcula errores de las mediciones del
- * backend ni inventa unidades. Un modelo disponible no implica mediciones validadas:
- * cada una lleva su estado métrico.
+ * conserva sus valores, errores y unidades. Para la cota de altura de resultados
+ * sin extremos, sitúa la línea sobre las superficies de la reconstrucción.
  */
+
+import { pointInPolygon } from './navigation.js';
 
 export const STATUS_LABELS = {
   validated: 'Escala por referencia',
@@ -15,6 +16,23 @@ export const STATUS_LABELS = {
 const STATUSES = Object.keys(STATUS_LABELS);
 
 const isPoint = (value) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+
+function roomHeightPoints(measurement, surfaces) {
+  if (measurement.measurement_id !== 'room-height' || !Array.isArray(surfaces)) return null;
+  const floor = surfaces.find((surface) => surface?.kind === 'floor' && surface.id === 'floor-1')?.vertices;
+  const ceiling = surfaces.find((surface) => surface?.kind === 'ceiling' && surface.id === 'ceiling-1')?.vertices;
+  const horizontal = (vertices) => Array.isArray(vertices) && vertices.length >= 3
+    && vertices.every((point) => isPoint(point) && point[1] === vertices[0][1]);
+  if (!horizontal(floor) || !horizontal(ceiling) || ceiling[0][1] <= floor[0][1]) return null;
+
+  // La envolvente cerrada comparte las esquinas del suelo y del techo.
+  const anchor = floor.find(([x, , z]) => ceiling.some(([cx, , cz]) => cx === x && cz === z))
+    ?? floor.find(([x, , z]) => pointInPolygon(x, z, ceiling))
+    ?? ceiling.find(([x, , z]) => pointInPolygon(x, z, floor));
+  if (!anchor) return null;
+  const [x, , z] = anchor;
+  return { start: [x, floor[0][1], z], end: [x, ceiling[0][1], z] };
+}
 
 /**
  * @typedef {object} OverlayMeasurement
@@ -55,7 +73,7 @@ export function normalizeMeasurements(result) {
       unit: raw.unit === 'm' ? 'm' : 'arbitrary_unit',
       metricStatus: status,
       confidence: String(raw.confidence ?? ''),
-      points: isPoint(start) && isPoint(end) ? { start, end } : null,
+      points: isPoint(start) && isPoint(end) ? { start, end } : roomHeightPoints(raw, result?.spatial_result?.surfaces),
       mReal: Number.isFinite(raw.m_real) ? raw.m_real : null,
       absoluteErrorM: Number.isFinite(raw.absolute_error_m) ? raw.absolute_error_m : null,
       relativeErrorPercent: Number.isFinite(raw.relative_error_percent) ? raw.relative_error_percent : null,

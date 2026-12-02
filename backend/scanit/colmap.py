@@ -405,9 +405,10 @@ def _write_patch_match_cfg(dense: Path, frame_ids: list[str], max_src: int) -> N
 # --- Etapa completa --------------------------------------------------------
 
 def reconstruct(workspace: Path, images_dir: Path, frames: list[dict[str, Any]],
-                params: ColmapParams, log: Log, on_stage: Callable[[str], None] = lambda _: None) -> dict[str, Any]:
-    """SfM y, si `run_mvs`, MVS. Escribe `colmap_result.json` en `workspace` y
-    lo devuelve."""
+                params: ColmapParams, log: Log, on_stage: Callable[[str], None] = lambda _: None,
+                *, on_sfm_ready: Callable[[SfmResult], None] | None = None) -> dict[str, Any]:
+    """SfM, validación opcional del modelo disperso y, si `run_mvs`, MVS.
+    Escribe y devuelve `colmap_result.json`."""
     workspace.mkdir(parents=True, exist_ok=True)
     runner = ColmapRunner(params, workspace / "logs", log)
     on_stage("sfm")
@@ -418,6 +419,8 @@ def reconstruct(workspace: Path, images_dir: Path, frames: list[dict[str, Any]],
         "mvs": {"status": "skipped", "reason": "run_mvs=false"},
     }
     (workspace / "colmap_result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    if on_sfm_ready is not None:
+        on_sfm_ready(sfm)
     if params.run_mvs:
         on_stage("mvs")
         mvs = run_mvs(workspace, images_dir, sfm, runner, params, log)

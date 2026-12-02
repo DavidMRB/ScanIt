@@ -27,7 +27,8 @@ test.describe('escritorio', () => {
 
     // Etiquetas proyectadas sobre la vista 3D, dentro de ella y con el valor.
     const labels = page.locator('.labels .label');
-    await expect(labels).toHaveCount(6);
+    await expect(labels).toHaveCount(7);
+    await expect(page.locator('.labels [data-measurement="room-height"]')).toHaveText('Altura (suelo a techo): 2.500 m');
     const stage = await page.locator('[data-role="stage"]').boundingBox();
     const visible = await labels.evaluateAll((els) => els.filter((el) => el.style.display !== 'none').map((el) => {
       const r = el.getBoundingClientRect();
@@ -70,6 +71,11 @@ test.describe('escritorio', () => {
     await page.getByRole('button', { name: 'Recorrido' }).click();
     await expect(page.getByRole('button', { name: 'Recorrido' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('[data-role="joystick"]')).toBeVisible();
+    const height = page.getByLabel('Altura de ojos (cm)');
+    await expect(height).toHaveValue('160');
+    await height.fill('145.5');
+    await page.getByRole('button', { name: 'Aplicar' }).click();
+    await expect(height).toHaveValue('145,5');
     await page.waitForTimeout(300);
     const start = await stageShot(page);
     expect((await paintedPixels(page)).painted).toBeGreaterThan(5000);          // se ve el interior de la habitación
@@ -179,6 +185,11 @@ test.describe('móvil embebido (WKWebView)', () => {
     await page.getByRole('button', { name: 'Recorrido' }).tap();
     const joystick = page.locator('[data-role="joystick"]');
     await expect(joystick).toBeVisible();
+    const height = page.getByLabel('Altura de ojos (cm)');
+    await expect(height).toHaveValue('160');
+    await height.fill('135.5');
+    await page.getByRole('button', { name: 'Aplicar' }).tap();
+    await expect(height).toHaveValue('135,5');
     await page.waitForTimeout(300);
     const start = await stageShot(page);
     const box = await joystick.boundingBox();

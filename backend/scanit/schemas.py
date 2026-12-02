@@ -33,6 +33,13 @@ class ScanCreate(Strict):
     device_model: str = Field(min_length=1, max_length=64)
     ios_version: str = Field(min_length=1, max_length=32)
     capture_method: CaptureMethod = CaptureMethod.PHOTOGRAMMETRY
+    deletion_public_key: str | None = Field(default=None, min_length=44, max_length=44)
+
+
+class PublicationDeleteProof(Strict):
+    request_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    issued_at: int = Field(ge=0)
+    signature: str = Field(min_length=88, max_length=88)
 
 
 class BoardDefinition(Strict):
@@ -245,14 +252,33 @@ class MeasurementReference(MeasurementReferenceCreate):
 
 # --- Modelos ---------------------------------------------------------------
 
+class SurfaceFinish(Strict):
+    texture: Literal["", "plaster", "concrete", "brick", "tile", "wood"] = ""
+    color: Annotated[str, Field(pattern=r"^(#[0-9A-Fa-f]{6})?$")] = ""
+
+
+SurfaceIdentifier = Annotated[str, Field(pattern=r"^(wall|floor|ceiling)-[0-9]+$", max_length=64)]
+
+
+class FinishDesign(Strict):
+    revision: Annotated[int, Field(strict=True, ge=0)]
+    surfaces: dict[SurfaceIdentifier, SurfaceFinish]
+
+
+class FinishDesignUpdate(FinishDesign):
+    job_id: Identifier
+
+
 class ModelsResponse(Strict):
     scan_id: str
+    created_at: str
     publication_status: PublicationStatus
     job_id: str
     # Cada artefacto: name, kind, content_type, local_path, storage_key, size_bytes y sha256.
     # Si está publicado, la respuesta añade `url` (prefirmada, generada en esta petición) y
     # `url_expires_at`; esas URLs caducan y no se almacenan.
     artifacts: list[dict[str, Any]]
+    finish_design: FinishDesign
     # Último fallo de publicación (`publication_status = FAILED`); `None` si no lo hay.
     publication_error: JobError | None = None
 

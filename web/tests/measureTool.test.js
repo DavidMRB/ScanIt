@@ -170,8 +170,8 @@ describe('superposición de mediciones sobre el modelo', () => {
     const { viewer, overlay: o, layer } = await overlay();
     const list = normalizeMeasurements(result('result-validated.json'));
     const withPoints = list.filter((m) => o.addMeasurement(m));
-    expect(withPoints).toHaveLength(6);                                  // la altura no tiene extremos
-    expect(layer.querySelectorAll('.label')).toHaveLength(6);
+    expect(withPoints).toHaveLength(7);
+    expect(layer.querySelectorAll('.label')).toHaveLength(7);
     const wall = layer.querySelector('[data-measurement="wall-1-length"]');
     expect(wall.textContent).toBe('Longitud de wall-1: 4.000 m');
     expect(wall.dataset.status).toBe('validated');

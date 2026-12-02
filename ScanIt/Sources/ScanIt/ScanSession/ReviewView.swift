@@ -6,11 +6,27 @@ import SwiftUI
 struct ReviewView: View {
     let frames: [CandidateFrame]
     let decision: ReferenceDecision?
+    let previousAttemptFrameCount: Int?
     let onConfirm: (ModelMode, Bool) -> Void
+    let onContinueCapture: (() -> Void)?
     let onDiscard: () -> Void
 
-    @State private var mode: ModelMode = .default
-    @State private var alignWalls = false
+    @State private var mode: ModelMode
+    @State private var alignWalls: Bool
+
+    init(frames: [CandidateFrame], decision: ReferenceDecision?, previousAttemptFrameCount: Int? = nil,
+         mode: ModelMode = .default, alignWalls: Bool = false,
+         onConfirm: @escaping (ModelMode, Bool) -> Void, onContinueCapture: (() -> Void)? = nil,
+         onDiscard: @escaping () -> Void) {
+        self.frames = frames
+        self.decision = decision
+        self.previousAttemptFrameCount = previousAttemptFrameCount
+        self.onConfirm = onConfirm
+        self.onContinueCapture = onContinueCapture
+        self.onDiscard = onDiscard
+        _mode = State(initialValue: mode)
+        _alignWalls = State(initialValue: alignWalls)
+    }
 
     /// Miniaturas mostradas (repartidas por timestamp).
     private let thumbnailCount = 12
@@ -27,12 +43,22 @@ struct ReviewView: View {
                 referenceNotice
                 modePicker
                     .scanItCard()
+                if let previousAttemptFrameCount, frames.count <= previousAttemptFrameCount {
+                    Text("Vuelve a la cámara y añade al menos una toma para volver a comprobar la captura.")
+                        .font(Theme.serif(.footnote))
+                        .foregroundStyle(Theme.warn)
+                }
                 Button { onConfirm(mode, alignWalls) } label: {
-                    Label("Subir y procesar", systemImage: "icloud.and.arrow.up")
+                    Label("Comprobar y procesar", systemImage: "icloud.and.arrow.up")
                 }
                 .buttonStyle(.scanItPrimary)
-                .disabled(frames.isEmpty)
-                Button("Descartar y repetir el recorrido", role: .destructive, action: onDiscard)
+                .disabled(frames.count <= (previousAttemptFrameCount ?? 0))
+                if let onContinueCapture {
+                    Button("Volver a la cámara", action: onContinueCapture)
+                        .buttonStyle(.scanItSecondary)
+                }
+                Button(previousAttemptFrameCount == nil ? "Descartar y repetir el recorrido" : "Dejar de intentarlo",
+                       role: .destructive, action: onDiscard)
                     .buttonStyle(.scanItDestructive)
             }
             .padding()

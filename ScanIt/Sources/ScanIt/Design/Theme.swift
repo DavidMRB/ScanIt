@@ -51,8 +51,21 @@ extension View {
 // MARK: - Cabecera y textos
 
 /// Logo + nombre de la app + sección actual (barra superior de los diseños).
+struct ScanItBackActionKey: EnvironmentKey {
+    static var defaultValue: (() -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+    /// Acción de «Atrás» de la pantalla actual; `nil` si no se puede retroceder desde ella.
+    var scanItBack: (() -> Void)? {
+        get { self[ScanItBackActionKey.self] }
+        set { self[ScanItBackActionKey.self] = newValue }
+    }
+}
+
 struct ScanItHeader: View {
     let subtitle: String
+    @Environment(\.scanItBack) private var back
 
     var body: some View {
         HStack(spacing: 12) {
@@ -70,8 +83,18 @@ struct ScanItHeader: View {
                     .foregroundStyle(Theme.primary)
             }
             Spacer()
+            if let back {
+                Button(action: back) {
+                    Label("Atrás", systemImage: "chevron.left")
+                        .font(Theme.serif(.subheadline, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Theme.chip, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .accessibilityElement(children: .combine)
     }
 }
 

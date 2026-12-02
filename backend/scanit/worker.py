@@ -19,16 +19,17 @@ from typing import Any, Callable
 import open3d as o3d
 
 from .aruco import ArucoError
-from .colmap import ColmapParams, reconstruct, resolve_model_mode
+from .colmap import ColmapParams, SfmResult, reconstruct, resolve_model_mode
 from .config import Settings
 from .export import assemble_result, conversion_artifacts, export_glb, glb_extras, model_info
-from .geometry import GeometryResult, load_cloud, process_geometry
+from .geometry import GeometryResult, load_cloud, process_geometry, validate_gravity_rotation
 from .measurements import MeasurementError, build_measurements
 from .pipeline_error import PipelineError
 from .publication import PublicationError, StorageBackend, publish_job, storage_from_settings
 from .scale import cap_after_failed_precheck, estimate_scale, unscaled_result
 from .statuses import CalibrationStatus, ProcessingStatus, ReferenceDecision, ScaleSource
 from .store import JobStore
+from .structure_photos import StructurePhotoSource
 
 logger = logging.getLogger("scanit.worker")
 
@@ -166,7 +167,16 @@ def conversion_stage(ctx: JobContext, colmap_workspace: Path, geometry: Geometry
     output.mkdir(parents=True, exist_ok=True)
     unit = geometry.spatial_result["coordinate_system"]["unit"]
     extras = glb_extras(scan_id, job_id, unit, scale, geometry.quality["cloud_source"], geometry.transform, mode)
-    glb = export_glb(output / "model.glb", geometry, extras, mode)
+    photos = None
+    if mode != "detail" and ctx.settings.structure_photos_enabled:
+        photos = StructurePhotoSource(colmap_workspace, ctx.scan_dir / "frames", geometry.transform, ctx.settings)
+    glb = export_glb(output / "model.glb", geometry, extras, mode, structure_photos=photos)
+    if photos is not None:
+        coverage = glb["layers"][0].get("photo_coverage", {})
+        if coverage:
+            ctx.log("Fotos de estructura: " + ", ".join(f"{name} {fraction:.0%}" for name, fraction in coverage.items()))
+        else:
+            ctx.log("Fotos de estructura: cobertura insuficiente; se usaron colores planos.")
     ctx.log(f"GLB ({mode}): " + "; ".join(f"{c['name']}: {c['primitive']}, {c['vertex_count']} vértices, "
                                            f"{c['triangle_count']} triángulos" for c in glb["layers"]))
 
@@ -206,9 +216,15 @@ def colmap_pipeline(ctx: JobContext) -> None:
     ctx.log(f"Modo del modelo: {mode}" + ("" if params.run_mvs else " (sin MVS: la estructura sale de la nube dispersa)"))
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
+    def validate_orientation(sfm: SfmResult) -> None:
+        poses = json.loads(sfm.poses_file.read_text(encoding="utf-8"))
+        _, spread = validate_gravity_rotation(poses["images"], frames, ctx.settings)
+        ctx.log(f"Orientación: dispersión media {spread['mean_deg']:.1f}° en {spread['frames_used']} frames")
+
     ctx.set_status(ProcessingStatus.RECONSTRUCTING, "sfm")
     reconstruct(workspace, ctx.scan_dir / "frames", frames, params, ctx.log,
-                on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage))
+                on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage),
+                on_sfm_ready=validate_orientation)
     ctx.log(f"Reconstrucción COLMAP completada en {workspace}")
     scale = scale_stage(ctx, workspace)
     geometry = geometry_stage(ctx, workspace, scale, mode)

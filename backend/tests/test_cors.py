@@ -43,6 +43,15 @@ def test_preflight_only_allows_get(tmp_path):
         assert denied.status_code == 400
 
 
+def test_finish_preflight_allows_put_only_for_configured_origin_and_path(tmp_path):
+    c = client(tmp_path)
+    headers = {"Origin": VIEWER, "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "content-type"}
+    result = c.options("/scans/x/finishes", headers=headers)
+    assert result.status_code == 200 and result.headers["access-control-allow-origin"] == VIEWER
+    assert c.options("/scans/x/metric-reference", headers=headers).status_code == 400
+    assert c.options("/scans/x/finishes", headers={**headers, "Origin": "https://other.example"}).status_code == 400
+
+
 def test_without_viewer_origins_cors_is_off(tmp_path):
     c = client(tmp_path, origins=())
     r = c.get("/scans/nope/models", headers={"Origin": VIEWER})

@@ -1,6 +1,7 @@
 #if os(iOS)
 import Observation
 import SwiftUI
+import UIKit
 import WebKit
 
 /// Errores explícitos al preparar el visor.
@@ -70,6 +71,7 @@ final class ViewerBridge {
     private(set) var message = ""
     /// Fallo nativo previo a la carga (visor no empaquetado, etc.).
     private(set) var setupError: String?
+    var exportError: String?
 
     func handle(_ message: ViewerBridgeMessage) {
         switch message {
@@ -78,6 +80,8 @@ final class ViewerBridge {
         case .state(let state, let text):
             loadState = state
             self.message = text
+        case .thumbnail, .finishes:
+            break
         }
     }
 
@@ -92,12 +96,16 @@ final class ViewerBridge {
 ///
 /// - Sin persistencia: `WKWebsiteDataStore.nonPersistent()` (las URLs prefirmadas no deben quedar en disco).
 /// - La navegación se limita al esquema del visor; cualquier otra se cancela.
-/// - El puente (`scanitViewer`) solo recibe estados de carga; la configuración se inyecta al inicio.
+/// - El puente recibe estados de carga y, cuando se solicita, una miniatura del modelo.
 struct ViewerWebView: UIViewRepresentable {
     let configuration: ViewerConfiguration
     let bridge: ViewerBridge
+    var onThumbnail: ((Data) -> Void)? = nil
+    var onExport: ((URL) -> Void)? = nil
 
-    func makeCoordinator() -> Coordinator { Coordinator(bridge: bridge) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(bridge: bridge, configuration: configuration, onThumbnail: onThumbnail, onExport: onExport)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let webConfiguration = WKWebViewConfiguration()
@@ -106,7 +114,7 @@ struct ViewerWebView: UIViewRepresentable {
 
         let controller = WKUserContentController()
         controller.add(WeakScriptMessageHandler(context.coordinator), name: "scanitViewer")
-        controller.addUserScript(WKUserScript(source: configuration.injectionScript(),
+        controller.addUserScript(WKUserScript(source: configuration.injectionScript(captureThumbnail: onThumbnail != nil),
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webConfiguration.userContentController = controller
 
@@ -145,22 +153,73 @@ struct ViewerWebView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         private let bridge: ViewerBridge
+        private let configuration: ViewerConfiguration
+        private let onThumbnail: ((Data) -> Void)?
+        private let onExport: ((URL) -> Void)?
+        private var exportDestinations: [ObjectIdentifier: URL] = [:]
 
-        init(bridge: ViewerBridge) { self.bridge = bridge }
+        init(bridge: ViewerBridge, configuration: ViewerConfiguration, onThumbnail: ((Data) -> Void)?,
+             onExport: ((URL) -> Void)?) {
+            self.bridge = bridge
+            self.configuration = configuration
+            self.onThumbnail = onThumbnail
+            self.onExport = onExport
+        }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let parsed = ViewerBridgeMessage.parse(message.body) else { return }
-            bridge.handle(parsed)
+            guard message.frameInfo.isMainFrame, let parsed = ViewerBridgeMessage.parse(message.body) else { return }
+            switch parsed {
+            case .thumbnail(let data): onThumbnail?(data)
+            case .finishes(let data): configuration.saveFinishes(data)
+            default: bridge.handle(parsed)
+            }
         }
 
         /// Solo se permite navegar dentro del visor; enlaces u otras URLs se cancelan.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
             let url = navigationAction.request.url
+            let source = navigationAction.sourceFrame.request.url
+            if navigationAction.shouldPerformDownload, navigationAction.sourceFrame.isMainFrame, url?.scheme == "blob",
+               source?.scheme == ViewerAssets.scheme, source?.host == ViewerAssets.host, onExport != nil {
+                decisionHandler(.download)
+                return
+            }
             let allowed = url?.scheme == ViewerAssets.scheme && url?.host == ViewerAssets.host
             decisionHandler(allowed ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                      suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
+            do {
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                let file = directory.appendingPathComponent("\(configuration.scanID)-acabados.glb")
+                exportDestinations[ObjectIdentifier(download)] = file
+                completionHandler(file)
+            } catch {
+                bridge.exportError = "No se pudo preparar el archivo GLB."
+                completionHandler(nil)
+            }
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            if let file = exportDestinations.removeValue(forKey: ObjectIdentifier(download)) {
+                onExport?(file)
+            }
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+            if let file = exportDestinations.removeValue(forKey: ObjectIdentifier(download)) {
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            }
+            bridge.exportError = "No se pudo descargar el GLB. Vuelve a intentar la exportación."
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -189,14 +248,20 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 /// Pantalla completa con el visor, un botón para cerrar y el estado de carga/errores nativo.
 struct ViewerScreen: View {
     let configuration: ViewerConfiguration
+    var onThumbnail: ((Data) -> Void)? = nil
     let onClose: () -> Void
 
     @State private var bridge = ViewerBridge()
     @State private var reloadCount = 0
+    @State private var exported: ModelExport?
+    @State private var exportDirectory: URL?
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ViewerWebView(configuration: configuration, bridge: bridge)
+            ViewerWebView(configuration: configuration, bridge: bridge, onThumbnail: onThumbnail) { url in
+                exportDirectory = url.deletingLastPathComponent()
+                exported = ModelExport(url: url)
+            }
                 .id(reloadCount)
                 .ignoresSafeArea()
 
@@ -232,6 +297,36 @@ struct ViewerScreen: View {
         }
         .background(Color(red: 0.169, green: 0.188, blue: 0.212))
         .preferredColorScheme(.dark)
+        .sheet(item: $exported, onDismiss: cleanExport) { file in
+            ModelShareSheet(url: file.url)
+        }
+        .alert("Exportar GLB", isPresented: Binding(
+            get: { bridge.exportError != nil }, set: { if !$0 { bridge.exportError = nil } }
+        )) {
+            Button("Aceptar", role: .cancel) { bridge.exportError = nil }
+        } message: {
+            Text(bridge.exportError ?? "")
+        }
     }
+
+    private func cleanExport() {
+        if let exportDirectory { try? FileManager.default.removeItem(at: exportDirectory) }
+        exportDirectory = nil
+    }
+}
+
+private struct ModelExport: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct ModelShareSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 #endif

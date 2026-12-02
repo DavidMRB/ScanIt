@@ -170,3 +170,26 @@ def test_mvs_without_cuda_fails_the_job_with_explicit_code(dataset, tmp_path):  
     done = client.get(f"/scans/{scan_id}/jobs/{job['job_id']}").json()
     assert done["error"]["error_code"] == "MVS_CUDA_UNAVAILABLE"
     assert done["processing_status"] == "FAILED"
+
+
+def test_inconsistent_orientation_stops_before_mvs(dataset, tmp_path, monkeypatch):  # noqa: F811
+    def unexpected_mvs(*args, **kwargs):
+        pytest.fail("MVS se inició antes de validar la orientación")
+
+    monkeypatch.setattr("scanit.colmap.run_mvs", unexpected_mvs)
+    _, images, frames, _ = dataset
+    settings = replace(Settings(), data_dir=tmp_path, gravity_max_mean_spread_deg=0.0)
+    client = TestClient(create_app(settings))
+    scan_id = client.post("/scans", json={"device_model": "iPhone14,7", "ios_version": "17.5"}).json()["scan_id"]
+    client.put(f"/scans/{scan_id}/metric-reference", json={"decision": "defer_reference"})
+    upload_all(client, scan_id, images, frames)
+
+    response = client.post(f"/scans/{scan_id}/process", json={"parameters": {"model_mode": "both"}})
+    job_id = response.json()["job_id"]
+    run_once(JobStore(settings.db_path), settings, colmap_pipeline)
+
+    done = client.get(f"/scans/{scan_id}/jobs/{job_id}").json()
+    assert done["processing_status"] == "FAILED"
+    assert done["stage"] == "sfm"
+    assert done["error"]["error_code"] == "GRAVITY_INCONSISTENT"
+    assert (settings.scan_dir(scan_id) / "jobs" / job_id / "colmap" / "poses.json").is_file()

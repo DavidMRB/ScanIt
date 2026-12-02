@@ -110,6 +110,17 @@ class Settings:
     poisson_depth: int = 8
     poisson_density_trim_quantile: float = 0.05
 
+    # Proyección de fotos sobre Estructura (Task 016e).
+    structure_photos_enabled: bool = True
+    structure_photo_tile_size: int = 512
+    structure_photo_max_views: int = 8
+    structure_photo_min_view_cosine: float = 0.35
+    structure_photo_occlusion_ratio: float = 0.10
+    structure_photo_min_coverage: float = 0.05
+    structure_photo_feather_pixels: int = 16
+    structure_photo_color_tolerance: float = 35.0
+    structure_photo_jpeg_quality: int = 90
+
     # COLMAP (Task 008). Perfil inicial conservador para 4 GB de VRAM. La build
     # instalada es "without CUDA": MVS exige una build con CUDA (ver MVS_CUDA_UNAVAILABLE).
     colmap_binary: str = "colmap"
@@ -134,7 +145,7 @@ class Settings:
     # (nunca por debajo del mínimo) hasta `mvs_oom_retries` veces; luego falla.
     mvs_oom_retries: int = 2
     mvs_min_image_size: int = 400
-    colmap_stage_timeout_seconds: float = 3600.0
+    colmap_stage_timeout_seconds: float = 7200.0
 
     # Worker
     worker_poll_seconds: float = 1.0
@@ -153,6 +164,7 @@ class Settings:
     viewer_origins: tuple[str, ...] = ()
     cors_max_age_seconds: int = 3600
     upload_timeout_seconds: float = 120.0
+    deletion_proof_lifetime_seconds: int = 120
     # Vigencia de las URLs prefirmadas que genera `GET /models` bajo demanda (máximo de S3/R2: 7 días).
     presigned_url_ttl_seconds: int = 900
 

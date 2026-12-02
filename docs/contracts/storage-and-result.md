@@ -17,6 +17,7 @@ Nunca se incluyen en el repositorio, en la app ni en el visor.
 {
   "schema_version": "1.0",
   "scan_id": "scan-123",
+  "created_at": "2026-10-22T14:00:00+00:00",
   "capture_method": "photogrammetry",
   "scale_source": "aruco_scan",
   "calibration_status": "VALIDATED",
@@ -38,9 +39,29 @@ cerrada (suelo, techo y paredes de `spatial_result`; material de una sola cara: 
 `model_mode`, `layers` y `default_layer`. Un resultado anterior sin `mode` ni `layers` equivale a un
 único nodo con la malla.
 
+La capa `structure` puede integrar una imagen JPEG con fotografías proyectadas.
+El GLB usa `TEXCOORD_0` para la proyección y `_FLAT_COLOR` para conservar los
+colores originales en el visor compartido. Cuando hay fotos, el GLB señala la
+fracción de cobertura de cada superficie en `asset.extras.structure_photo_coverage`.
+El visor muestra las fotos por defecto y permite alternarlas con colores planos.
+
 Los campos usan `snake_case`. `calibration_status` y `processing_status`
 describen estados del backend; `publication_status` describe la subida final.
 Los estados de la interfaz iOS no se mezclan con estos campos.
+
+`created_at` es la fecha UTC original del escaneo registrada por el backend.
+`GET /scans/{scan_id}/models` también la devuelve para abrir modelos anteriores.
+Las publicaciones nuevas guardan esa fecha como metadato personalizado de R2
+`created-at` en ambos artefactos. La fecha de modificación de R2 corresponde a la subida.
+
+`GET /scans/{scan_id}/models` incluye `finish_design` con `revision` y
+`surfaces`. La revisión 0 representa la ausencia de un diseño guardado. El
+visor envía `job_id`, `revision` y `surfaces` en `PUT /scans/{scan_id}/finishes`.
+Cada superficie usa un identificador de `spatial_result`, un color hexadecimal
+o vacío y una textura del catálogo o vacía. Un mapa vacío restaura todos los
+acabados originales al guardar. El backend devuelve el diseño con su revisión
+nueva, o `409 FINISH_DESIGN_CONFLICT` si cambió el job o la revisión. El diseño
+vive en SQLite. Exportar genera una copia GLB en el visor para descargar.
 
 `metric_status` se deriva así:
 
@@ -94,8 +115,9 @@ interiores de viviendas: no se registran ni se comparten.
 ### Consumo por el visor web (Task 013)
 
 El visor llama a `GET /scans/{scan_id}/models` desde el navegador, es decir, desde
-otro origen: el backend responde con CORS solo de lectura (`GET`) para los orígenes de
-`SCANIT_VIEWER_ORIGINS`, nunca `*` ni credenciales. Con esa respuesta, el visor descarga
+otro origen: el backend permite `GET` desde los orígenes de
+`SCANIT_VIEWER_ORIGINS`, nunca `*` ni credenciales. En `PUT /scans/{scan_id}/finishes`
+permite a esos mismos orígenes guardar el diseño. Con `GET /models`, el visor descarga
 cada artefacto con su `url` (sin cookies), comprueba `size_bytes` y `sha256`, y si la
 descarga falla por caducidad (401/403) vuelve a llamar a `GET /models` para obtener URLs
 nuevas y reintenta una vez. El bucket debe tener también CORS (`GET`/`HEAD`) para el

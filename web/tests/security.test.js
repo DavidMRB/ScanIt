@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { browserFinishPreferences } from '../src/finishPreferences.js';
 
 const WEB = process.cwd(); // `npm test` se ejecuta desde web/
 
@@ -28,12 +29,21 @@ describe('el frontend no contiene credenciales ni URLs permanentes de R2', () =>
     }
   });
 
-  it('no usa almacenamiento persistente del navegador (las URLs prefirmadas viven solo en memoria)', () => {
+  it('reserva el almacenamiento del navegador para las preferencias de acabados', () => {
     const forbidden = [/localStorage/, /sessionStorage/, /indexedDB/, /document\.cookie/, /caches\./, /serviceWorker/];
     for (const file of sources) {
       const text = read(file);
-      for (const pattern of forbidden) expect(text, `${file} usa ${pattern}`).not.toMatch(pattern);
+      const patterns = file === join(WEB, 'src', 'finishPreferences.js') ? forbidden.slice(1) : forbidden;
+      for (const pattern of patterns) expect(text, `${file} usa ${pattern}`).not.toMatch(pattern);
     }
+  });
+
+  it('guarda únicamente los campos de color y textura de cada superficie', () => {
+    const preferences = browserFinishPreferences(window, 'http://api.test');
+    preferences.save('scan-1', { 'wall-1': { color: '#334455', texture: 'brick', url: 'https://signed.example' } });
+    expect(preferences.load('scan-1')).toEqual({ 'wall-1': { color: '#334455', texture: 'brick' } });
+    expect(preferences.load('scan-2')).toEqual({});
+    expect(Object.values(window.localStorage).join('')).not.toContain('signed.example');
   });
 
   it('no escribe nada en la consola (una URL prefirmada es una credencial temporal)', () => {

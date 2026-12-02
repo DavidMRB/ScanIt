@@ -4,6 +4,8 @@ import { MeasurementOverlay } from './overlay.js';
 import { ViewerError } from './errors.js';
 
 const USER_MEASUREMENT_ID = 'user-measurement';
+const CENTIMETERS_PER_METER = 100;
+const heightFormat = new Intl.NumberFormat('es', { useGrouping: false, maximumFractionDigits: 8 });
 
 /**
  * Interfaz de navegación y medición (Task 015) sobre el visor existente: modos
@@ -36,10 +38,18 @@ export class NavigationPanel {
     this.sectionEl = q('measurements');
     this.visibleToggle = /** @type {HTMLInputElement} */ (q('measurements-visible'));
     this.message = q('mode-message');
+    this.eyeHeightForm = q('eye-height-form');
+    this.eyeHeightInput = q('eye-height');
+    this.eyeHeightApply = q('eye-height-apply');
+    this.eyeHeightStatus = q('eye-height-status');
 
     for (const [mode, button] of Object.entries(this.buttons)) button.addEventListener('click', () => this.setMode(mode));
     q('measure-clear').addEventListener('click', () => this.tool?.reset());
     this.visibleToggle.addEventListener('change', () => this.overlay?.setVisible(this.visibleToggle.checked));
+    this.eyeHeightForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      this._applyEyeHeight();
+    });
     this._bindJoystick();
     this.reset();
   }
@@ -98,10 +108,17 @@ export class NavigationPanel {
     const metricStatus = ['validated', 'approximate'].includes(result?.metric_status) && unit === 'm' ? result.metric_status : 'unscaled';
 
     const floor = spatial?.surfaces?.find((s) => s.kind === 'floor');
+    const ceiling = spatial?.surfaces?.find((s) => s.kind === 'ceiling');
     const bounds = spatial?.bounds;
     if (bounds?.min?.length === 3 && bounds?.max?.length === 3 && [...bounds.min, ...bounds.max].every(Number.isFinite)) {
-      this.viewer.setNavigation({ bounds, floorPolygon: floor?.vertices ?? null, unit });
+      this.viewer.setNavigation({
+        bounds,
+        floorPolygon: floor?.vertices ?? null,
+        ceilingY: ceiling?.vertices?.[0]?.[1],
+        unit: metricStatus === 'unscaled' ? 'arbitrary_unit' : unit,
+      });
     }
+    this._syncEyeHeight();
     const snapPoints = (spatial?.measurement_points ?? []).filter((p) => p?.position?.length === 3 && p.position.every(Number.isFinite));
     this._createTool({ unit, metricStatus }, snapPoints);
 
@@ -204,10 +221,43 @@ export class NavigationPanel {
     for (const [name, button] of Object.entries(this.buttons)) button.setAttribute('aria-pressed', String(name === mode));
     this.root.dataset.mode = mode;
     this.joystick.hidden = mode !== 'walk';
+    this.eyeHeightForm.hidden = mode !== 'walk';
+    this._syncEyeHeight();
     this.measureBar.hidden = mode !== 'measure';
     if (mode === 'measure') this.tool?.enable();
     else this.tool?.disable();
     if (mode !== 'measure') this.tool?.reset();
+  }
+
+  _syncEyeHeight() {
+    const meters = this.result ? this.viewer.walkEyeHeightMeters : null;
+    const available = Number.isFinite(meters);
+    this.eyeHeightInput.disabled = this.eyeHeightApply.disabled = !available;
+    this.eyeHeightInput.value = available ? heightFormat.format(meters * CENTIMETERS_PER_METER) : '';
+    this.eyeHeightInput.removeAttribute('aria-invalid');
+    if (!available) {
+      this.eyeHeightStatus.textContent = 'Requiere escala métrica y un suelo reconstruido.';
+      return;
+    }
+    const notes = [];
+    if (this.result.metric_status === 'approximate') notes.push('Escala aproximada');
+    if (this.result.spatial_result.surfaces.find((surface) => surface.kind === 'floor')?.inferred) notes.push('Suelo inferido');
+    this.eyeHeightStatus.textContent = notes.join(' · ');
+  }
+
+  _applyEyeHeight() {
+    if (this.eyeHeightInput.disabled) return;
+    const input = this.eyeHeightInput.value.trim();
+    const centimeters = /^\d+(?:[.,]\d+)?$/.test(input) ? Number(input.replace(',', '.')) : NaN;
+    try {
+      this.viewer.setWalkEyeHeightMeters(centimeters / CENTIMETERS_PER_METER);
+      this._syncEyeHeight();
+      this.eyeHeightInput.blur();
+    } catch (error) {
+      if (!(error instanceof ViewerError)) throw error;
+      this.eyeHeightInput.setAttribute('aria-invalid', 'true');
+      this.eyeHeightStatus.textContent = error.message;
+    }
   }
 
   /** Joystick virtual: arrastra el pomo para avanzar, retroceder y desplazarte lateralmente. */

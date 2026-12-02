@@ -13,6 +13,7 @@ Base local configurable mediante `SCANIT_API_BASE_URL`.
 | GET | `/scans/{scan_id}/jobs/{job_id}` | Consultar el job |
 | GET | `/scans/{scan_id}/measurements` | Obtener mediciones |
 | POST | `/scans/{scan_id}/measurement-references` | Registrar `m_real` |
+| PUT | `/scans/{scan_id}/finishes` | Guardar el diseño editable de un modelo de Estructura |
 | GET | `/scans/{scan_id}/models` | Obtener artefactos finales |
 | GET | `/health` | Comprobar que el backend responde ("Probar conexión" de la app) |
 | GET | `/calibration-board/sheet.pdf` | Hoja imprimible de la ScanIt Calibration Board |
@@ -94,3 +95,20 @@ ArUco"); también se genera en el PC con `python -m scanit.aruco_sheet`.
 tras consultar la base de datos; si esta no responde, `500 INTERNAL_ERROR`. La app lo usa
 en "Probar conexión" y exige `service == "scanit-api"` para distinguir el backend de otro
 servicio que escuche en esa IP y puerto.
+
+## Retirar un modelo de Cloudflare
+
+`POST /scans` admite `deletion_public_key`, una clave pública Ed25519 de
+32 bytes en Base64. La API la registra al crear el escaneo y no la devuelve
+en las respuestas. Los escaneos anteriores mantienen acceso de lectura.
+
+`DELETE /scans/{scan_id}/publication` requiere `request_id` (UUID),
+`issued_at` (segundos Unix) y `signature` (Base64). Se firma en UTF-8
+`scanit-delete-r2-v1\n{scan_id}\n{request_id}\n{issued_at}`. El servidor
+comprueba la clave del escaneo, la vigencia y el uso único del identificador.
+El PIN opcional se comprueba en el iPhone antes de firmar.
+
+Devuelve `200` con `publication_status: "NOT_PUBLISHED"`. Solo se borran
+`model.glb` y `result.json` en R2. El procesamiento, la escala y la captura
+local se conservan. Si el borrado es parcial, se bloquean nuevas URLs de
+lectura mientras el iPhone de origen puede reintentar con otra firma.

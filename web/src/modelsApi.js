@@ -1,5 +1,6 @@
 import { ViewerError } from './errors.js';
 import { validateScanId } from './config.js';
+import { parseFinishDesign } from './finishDesignApi.js';
 
 /**
  * Cliente del contrato `GET /scans/{scan_id}/models`
@@ -31,6 +32,8 @@ const BACKEND_MESSAGES = {
  * @typedef {object} ModelsResponse
  * @property {string} scanId
  * @property {string} jobId
+ * @property {string | null} createdAt
+ * @property {{ revision: number, surfaces: object } | null} finishDesign
  * @property {string} publicationStatus
  * @property {Map<string, Artifact>} artifacts
  */
@@ -81,7 +84,11 @@ export function parseModelsResponse(body) {
   if (!artifacts.has('model.glb')) {
     throw new ViewerError('INVALID_MODELS_RESPONSE', 'La respuesta no incluye model.glb.');
   }
-  return { scanId: data.scan_id, jobId: String(data.job_id ?? ''), publicationStatus: data.publication_status, artifacts };
+  return {
+    scanId: data.scan_id, jobId: String(data.job_id ?? ''), publicationStatus: data.publication_status,
+    createdAt: typeof data.created_at === 'string' ? data.created_at : null, artifacts,
+    finishDesign: parseFinishDesign(data.finish_design),
+  };
 }
 
 /**

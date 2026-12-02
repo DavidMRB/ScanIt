@@ -163,8 +163,8 @@ fusión 0,4 min: 380 028 puntos densos frente a 8 900 de la nube dispersa.
 
 Limitaciones: la versión 4.2.1 renombró las opciones de SIFT (`--FeatureExtraction.*`), así que **no
 sirve para el SfM** del backend actual; solo para el MVS. No hay etiqueta 3.12 en Docker Hub. El tiempo
-límite por etapa (`colmap_stage_timeout_seconds`, 3600 s) deja poco margen sobre los 2430 s de
-PatchMatch. Si una etapa agota el tiempo, el cliente `docker` se detiene pero el contenedor podría
+límite por etapa se configura con `colmap_stage_timeout_seconds` (7200 s por defecto).
+Si una etapa agota el tiempo, el cliente `docker` se detiene pero el contenedor podría
 seguir ejecutándose en segundo plano (no verificado): revisa `docker ps`.
 
 Nunca guardes las claves en el repositorio, en la app iOS ni en el visor. Mantén el
