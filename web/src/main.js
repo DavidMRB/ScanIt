@@ -22,6 +22,8 @@ const preferences = config.embedded ? {
 } : browserFinishPreferences(window, config.apiBaseUrl);
 config.loadFinishes = preferences.load;
 config.onFinishSave = preferences.save;
+const nativeEdit = config.embedded && window.webkit?.messageHandlers?.scanitEdit;
+if (nativeEdit) config.saveNativeFinish = (payload) => nativeEdit.postMessage(payload);
 const requestedThumbnail = config.embedded && bridge.available && window.__SCANIT_CONFIG__?.captureThumbnail === true;
 let thumbnailSent = false;
 const app = new ViewerApp({

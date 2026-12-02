@@ -118,6 +118,29 @@ CREATE TABLE IF NOT EXISTS finish_designs (
     revision INTEGER NOT NULL,
     surfaces TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS scan_edit_keys (
+    scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
+    public_key BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS edit_sessions (
+    session_id TEXT PRIMARY KEY,
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS edit_write_requests (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id),
+    request_id TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    PRIMARY KEY (scan_id, request_id)
+);
+CREATE TABLE IF NOT EXISTS furniture_designs (
+    scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id),
+    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+    revision INTEGER NOT NULL,
+    objects TEXT NOT NULL
+);
 """
 
 _ACTIVE = tuple(s.value for s in ACTIVE_PROCESSING_STATUSES)
@@ -198,6 +221,43 @@ class JobStore:
         with self._read() as db:
             row = db.execute("SELECT public_key FROM scan_deletion_keys WHERE scan_id=?", (scan_id,)).fetchone()
         return row[0] if row else None
+
+    def edit_key(self, scan_id: str) -> bytes | None:
+        return self.deletion_key(scan_id) or self._legacy_edit_key(scan_id)
+
+    def _legacy_edit_key(self, scan_id: str) -> bytes | None:
+        with self._read() as db:
+            row = db.execute("SELECT public_key FROM scan_edit_keys WHERE scan_id=?", (scan_id,)).fetchone()
+        return row[0] if row else None
+
+    def link_edit_key(self, scan_id: str, public_key: bytes) -> bool:
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM scan_deletion_keys WHERE scan_id=?", (scan_id,)).fetchone():
+                return False
+            return db.execute("INSERT OR IGNORE INTO scan_edit_keys VALUES (?,?)", (scan_id, public_key)).rowcount == 1
+
+    def create_edit_session(self, session_id: str, scan_id: str, token_hash: str, now: int, expires_at: int) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM edit_sessions WHERE expires_at<=?", (now,))
+            db.execute("INSERT INTO edit_sessions (session_id,scan_id,token_hash,expires_at) VALUES (?,?,?,?)",
+                       (session_id, scan_id, token_hash, expires_at))
+
+    def approve_edit_session(self, scan_id: str, session_id: str, now: int, expires_at: int) -> bool:
+        with self._tx() as db:
+            return db.execute("UPDATE edit_sessions SET approved=1,expires_at=? WHERE scan_id=? AND session_id=? "
+                              "AND approved=0 AND expires_at>?", (expires_at, scan_id, session_id, now)).rowcount == 1
+
+    def get_edit_session(self, scan_id: str, token_hash: str, now: int) -> dict[str, Any] | None:
+        with self._read() as db:
+            row = db.execute("SELECT session_id,approved,expires_at FROM edit_sessions WHERE scan_id=? AND token_hash=? "
+                             "AND expires_at>?", (scan_id, token_hash, now)).fetchone()
+        return dict(row) if row else None
+
+    def consume_edit_write(self, scan_id: str, request_id: str, issued_at: int, expired_before: int) -> bool:
+        with self._tx() as db:
+            db.execute("DELETE FROM edit_write_requests WHERE issued_at<?", (expired_before,))
+            return db.execute("INSERT OR IGNORE INTO edit_write_requests VALUES (?,?,?)",
+                              (scan_id, request_id, issued_at)).rowcount == 1
 
     def consume_deletion_request(self, scan_id: str, request_id: str, issued_at: int, expired_before: int) -> bool:
         with self._tx() as db:
@@ -369,27 +429,38 @@ class JobStore:
         return self._job(row) if row else None
 
     def get_finish_design(self, scan_id: str, job_id: str) -> dict[str, Any]:
+        return self._get_edit_design("finish_designs", "surfaces", scan_id, job_id, {})
+
+    def get_furniture_design(self, scan_id: str, job_id: str) -> dict[str, Any]:
+        return self._get_edit_design("furniture_designs", "objects", scan_id, job_id, [])
+
+    def _get_edit_design(self, table: str, field: str, scan_id: str, job_id: str, empty: Any) -> dict[str, Any]:
         with self._read() as db:
-            row = db.execute("SELECT revision, surfaces FROM finish_designs WHERE scan_id=? AND job_id=?",
+            row = db.execute(f"SELECT revision, {field} FROM {table} WHERE scan_id=? AND job_id=?",
                              (scan_id, job_id)).fetchone()
-        return {"revision": row["revision"], "surfaces": json.loads(row["surfaces"])} if row else {
-            "revision": 0, "surfaces": {}}
+        return {"revision": row["revision"], field: json.loads(row[field])} if row else {"revision": 0, field: empty}
 
     def save_finish_design(self, scan_id: str, job_id: str, revision: int,
                            surfaces: dict[str, Any]) -> int | None:
+        return self._save_edit_design("finish_designs", "surfaces", scan_id, job_id, revision, surfaces)
+
+    def save_furniture_design(self, scan_id: str, job_id: str, revision: int, objects: list[dict]) -> int | None:
+        return self._save_edit_design("furniture_designs", "objects", scan_id, job_id, revision, objects)
+
+    def _save_edit_design(self, table: str, field: str, scan_id: str, job_id: str, revision: int, data: Any) -> int | None:
         with self._tx() as db:
             job = db.execute("SELECT job_id FROM jobs WHERE scan_id=? AND processing_status=? ORDER BY rowid DESC LIMIT 1",
                              (scan_id, ProcessingStatus.COMPLETED.value)).fetchone()
             if not job or job["job_id"] != job_id:
                 return None
-            row = db.execute("SELECT revision FROM finish_designs WHERE scan_id=? AND job_id=?",
+            row = db.execute(f"SELECT revision FROM {table} WHERE scan_id=? AND job_id=?",
                              (scan_id, job_id)).fetchone()
             if revision != (row["revision"] if row else 0):
                 return None
             next_revision = revision + 1
-            db.execute("INSERT INTO finish_designs VALUES (?,?,?,?) ON CONFLICT(scan_id) DO UPDATE SET "
-                       "job_id=excluded.job_id, revision=excluded.revision, surfaces=excluded.surfaces",
-                       (scan_id, job_id, next_revision, json.dumps(surfaces)))
+            db.execute(f"INSERT INTO {table} VALUES (?,?,?,?) ON CONFLICT(scan_id) DO UPDATE SET "
+                       f"job_id=excluded.job_id, revision=excluded.revision, {field}=excluded.{field}",
+                       (scan_id, job_id, next_revision, json.dumps(data)))
         return next_revision
 
     def claim_next_job(self) -> dict[str, Any] | None:

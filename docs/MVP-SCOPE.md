@@ -66,6 +66,7 @@ No se fija un umbral de precisión en la arquitectura. Se establece con los dato
 - Capa de mediciones: distancias, paredes o segmentos, altura, diagonales, registro de `M_real`, error absoluto y relativo.
 - Visor Three.js con inspección, recorrido y herramienta de medición, usado en la web y en la app iOS (`WKWebView`).
 - Consulta del estado del procesamiento desde la app.
+- Edición web de la distribución de muebles básicos y autorización local de cambios por escaneo con el iPhone de origen. El iPhone puede consultar y recorrer la distribución guardada. Sin cuentas de usuario.
 
 ---
 
@@ -78,7 +79,7 @@ No se fija un umbral de precisión en la arquitectura. Se establece con los dato
 - USDZ y visor nativo RealityKit.
 - Texturizado completo de la malla.
 - Protocolo de validación formal con umbrales de aceptación.
-- Autenticación, cuentas de usuario y despliegue en la nube.
+- Autenticación con cuentas de usuario y despliegue en la nube.
 
 ---
 

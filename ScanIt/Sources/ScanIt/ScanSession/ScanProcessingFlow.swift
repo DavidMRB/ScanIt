@@ -66,7 +66,7 @@ final class ScanProcessingFlow {
     @ObservationIgnored private var failedJobBeingReplaced: String?
     @ObservationIgnored private var deletionPublicKey: String?
     private(set) var modelMode: ModelMode = .default
-    private(set) var alignWalls = false
+    private(set) var roomShape: RoomShape = .auto
 
     var captureNeedsMoreFrames: Bool {
         guard case .failed(let failure) = step else { return false }
@@ -82,7 +82,7 @@ final class ScanProcessingFlow {
 
     /// Inicia el envío de los frames aceptados con la referencia elegida y el modo de modelo pedido.
     func start(frames: [CandidateFrame], reference: MetricReference, mode: ModelMode = .default,
-               alignWalls: Bool = false) {
+               roomShape: RoomShape = .auto) {
         if captureNeedsMoreFrames {
             guard frames.count > totalCount else { return }
             failedJobBeingReplaced = jobID
@@ -96,7 +96,7 @@ final class ScanProcessingFlow {
             dimensions = reference.dimensions
         }
         modelMode = mode
-        self.alignWalls = alignWalls
+        self.roomShape = roomShape
         self.frames = frames
         totalCount = frames.count
         launch()
@@ -161,7 +161,7 @@ final class ScanProcessingFlow {
         failedJobBeingReplaced = nil
         deletionPublicKey = nil
         modelMode = .default
-        alignWalls = false
+        roomShape = .auto
     }
 
     private func launch() {
@@ -233,7 +233,7 @@ final class ScanProcessingFlow {
                 jobID = existing.jobId
                 saveAcceptedJob(scanID: scanID, jobID: existing.jobId, status: existing.processingStatus, serverURL: client.baseURL)
             } else {
-                let created = try await client.createJob(scanID: scanID, mode: modelMode, alignWalls: alignWalls)
+                let created = try await client.createJob(scanID: scanID, mode: modelMode, roomShape: roomShape)
                 job = created
                 jobID = created.jobId
                 saveAcceptedJob(scanID: scanID, jobID: created.jobId, status: created.processingStatus, serverURL: client.baseURL)

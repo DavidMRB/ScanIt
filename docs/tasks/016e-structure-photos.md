@@ -15,8 +15,9 @@ los píxeles en que muestran un objeto delante de la superficie. El modo
 
 ## Coordenadas
 
-Se invierte la transformación documentada de Open3D a ScanIt para expresar
-los puntos de cada plano en el mundo de COLMAP. Se proyectan con la pose
+Se invierte la transformación documentada de Open3D a ScanIt, incluido el
+rumbo si el job lo registra, para expresar los puntos en el mundo de COLMAP.
+Se proyectan con la pose
 mundo-a-cámara de COLMAP (convenio OpenCV, profundidad +Z) y los parámetros
 PINHOLE de `poses.json`. Los JPEG conservan los ejes de imagen, con la fila
 superior en v = 0. Las posiciones ScanIt/glTF, índices, normales y mediciones

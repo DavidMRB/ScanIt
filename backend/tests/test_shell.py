@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from scanit.config import Settings
-from scanit.shell import WallLine, build_shell, polygon_area, tangent, triangulate
+from scanit.shell import WallLine, build_shell, polygon_area, rectangular_shell, tangent, triangulate
 
 SETTINGS = Settings()
 DIAG = 8.0
@@ -78,6 +78,25 @@ def test_a_concave_room_keeps_every_wall():
     assert shell is not None and len(shell.edges) == 6 and not any(e.inferred for e in shell.edges)
     assert shell.area == pytest.approx(14)
     assert shell.merged == []        # paredes paralelas con la misma orientación pero extensiones distintas
+
+
+@pytest.mark.parametrize("polygon, applied", [
+    ([(0, 0), (4, 0), (4.1, 5), (0, 5)], True),
+    ([(0, 0), (4, 0), (2.5, 4), (0, 4)], False),
+    (L_SHAPE, False),
+])
+def test_rectangular_preset_only_adjusts_a_compatible_observed_room(polygon, applied):
+    from dataclasses import replace
+
+    settings = replace(SETTINGS, shell_orthogonalize_deg=10.0)
+    walls = walls_of(polygon)
+    original = build_shell(walls, DIAG, settings)
+    result, alignment = rectangular_shell(original, walls, DIAG, settings, np.asarray(polygon))
+    assert bool(alignment) is applied
+    if applied:
+        assert all(abs(edge.n @ result.edges[index - 1].n) < 1e-8 for index, edge in enumerate(result.edges))
+    else:
+        assert result is original
 
 
 def _inside(polygon, point):

@@ -44,6 +44,13 @@ def test_model_mode_parameter_is_validated_and_defaults_to_structure(tmp_path):
     assert colmap.resolve_model_mode(settings, {"model_mode": "detail"}) == "detail"
 
 
+def test_room_shape_parameter_accepts_the_three_presets():
+    for shape in ("auto", "rectangular", "irregular"):
+        validate_job_parameters({"room_shape": shape})
+    with pytest.raises(ValueError, match="room_shape"):
+        validate_job_parameters({"room_shape": "square"})
+
+
 def test_align_walls_parameter_must_be_a_boolean():
     validate_job_parameters({"align_walls": True})
     validate_job_parameters({"align_walls": False})

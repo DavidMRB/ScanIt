@@ -35,7 +35,7 @@ devuelve `None` y el llamador conserva el comportamiento anterior.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -298,6 +298,25 @@ def build_shell(walls: list[WallLine], diag: float, settings: Settings,
         warnings.append({"code": "WALLS_NOT_IN_SHELL",
                          "message": f"{len(unused)} pared(es) no se pudieron unir a la habitación."})
     return ShellResult(edges, vertices_array, merged, unused, warnings)
+
+
+def rectangular_shell(shell: ShellResult, lines: list[WallLine], diag: float, settings: Settings,
+                      cloud_xz: np.ndarray) -> tuple[ShellResult, dict | None]:
+    """Regulariza un recinto de cuatro lados observados si todos admiten el ajuste."""
+    sources = {edge.source for edge in shell.edges}
+    if len(shell.edges) != 4 or len(sources) != 4 or None in sources:
+        return shell, None
+    room_lines = [line for line in lines if line.index in sources]
+    snapped, alignment = snap_walls_to_axes(room_lines, settings)
+    if not alignment or alignment["kept"]:
+        return shell, None
+    candidate = build_shell(snapped, diag, settings, cloud_xz)
+    if candidate is None or len(candidate.edges) != 4 or {e.source for e in candidate.edges} != sources:
+        return shell, None
+    if not all(np.isclose(edge.n @ candidate.edges[index - 1].n, 0.0)
+               for index, edge in enumerate(candidate.edges)):
+        return shell, None
+    return replace(candidate, merged=shell.merged, unused=shell.unused, warnings=shell.warnings), alignment
 
 
 def triangulate(vertices: np.ndarray) -> list[tuple[int, int, int]]:

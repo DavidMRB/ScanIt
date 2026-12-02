@@ -165,6 +165,11 @@ class Settings:
     cors_max_age_seconds: int = 3600
     upload_timeout_seconds: float = 120.0
     deletion_proof_lifetime_seconds: int = 120
+    edit_challenge_lifetime_seconds: int = 120
+    edit_session_lifetime_seconds: int = 1800
+    edit_write_proof_lifetime_seconds: int = 120
+    furniture_max_items: int = 100
+    furniture_max_dimension_m: float = 20.0
     # Vigencia de las URLs prefirmadas que genera `GET /models` bajo demanda (máximo de S3/R2: 7 días).
     presigned_url_ttl_seconds: int = 900
 
@@ -205,6 +210,14 @@ class Settings:
             overrides["mvs_enabled"] = flags[mvs.lower()]
         if ttl := os.environ.get("SCANIT_PRESIGNED_URL_TTL_SECONDS", "").strip():
             overrides["presigned_url_ttl_seconds"] = int(ttl)
+        for parameter in ("edit_challenge_lifetime_seconds", "edit_session_lifetime_seconds",
+                          "edit_write_proof_lifetime_seconds", "furniture_max_items", "furniture_max_dimension_m"):
+            variable = f"SCANIT_{parameter.upper()}"
+            if raw := os.environ.get(variable, "").strip():
+                value = float(raw) if parameter.endswith("_m") else int(raw)
+                if not 0 < value < float("inf"):
+                    raise ValueError(f"{variable} debe ser un número positivo y finito.")
+                overrides[parameter] = value
         origins = tuple(o.strip().rstrip("/") for o in os.environ.get("SCANIT_VIEWER_ORIGINS", "").split(",")
                         if o.strip())
         if origins:

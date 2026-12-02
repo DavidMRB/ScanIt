@@ -35,3 +35,25 @@ enum ModelMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 }
+
+enum RoomShape: String, CaseIterable, Identifiable, Sendable {
+    case auto, rectangular, irregular
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: "Automática"
+        case .rectangular: "Rectangular o cuadrada"
+        case .irregular: "Irregular"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .auto: "Orienta el cuarto con una pared y conserva los ángulos detectados."
+        case .rectangular: "Ajusta las esquinas cercanas a 90° si detecta cuatro paredes compatibles."
+        case .irregular: "Conserva los ángulos del recinto. Las paredes curvas se aproximan con segmentos."
+        }
+    }
+}

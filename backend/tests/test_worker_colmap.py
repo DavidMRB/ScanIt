@@ -142,6 +142,9 @@ def test_align_walls_switch_sets_the_axis_alignment_tolerance():
     on_by_default = replace(settings, shell_orthogonalize_deg=15.0)
     assert geometry_settings(on_by_default, {"align_walls": False}).shell_orthogonalize_deg == 0.0   # el interruptor manda
     assert geometry_settings(on_by_default, {}).shell_orthogonalize_deg == 15.0
+    assert geometry_settings(on_by_default, {"room_shape": "rectangular"}).shell_orthogonalize_deg == 20.0
+    for shape in ("auto", "irregular"):
+        assert geometry_settings(on_by_default, {"room_shape": shape, "align_walls": True}).shell_orthogonalize_deg == 0.0
 
 
 def test_invalid_model_mode_is_rejected_when_creating_the_job(dataset, tmp_path):  # noqa: F811

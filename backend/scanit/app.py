@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, Query, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
@@ -20,6 +20,7 @@ from . import aruco, aruco_sheet, reference_check
 from .colmap import validate_job_parameters
 from .config import Settings
 from .deletion import authorize_deletion, parse_public_key
+from .edit_auth import approve_session, browser_session, require_edit_permission, start_session
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .measurements import apply_references
 from .publication import (PublicationError, StorageBackend, current_artifacts, delete_publication, refresh_result, storage_from_settings,
@@ -27,8 +28,11 @@ from .publication import (PublicationError, StorageBackend, current_artifacts, d
 from .schemas import (
     FrameBatchMetadata,
     FrameBatchResponse,
+    EditApproval,
     FinishDesign,
     FinishDesignUpdate,
+    FurnitureDesign,
+    FurnitureDesignUpdate,
     JobResponse,
     MeasurementReference,
     MeasurementReferenceCreate,
@@ -432,34 +436,91 @@ def get_models(scan_id: str, request: Request) -> ModelsResponse:
         "error_code": publication["error_code"], "message": publication["error_message"]}
     return ModelsResponse(scan_id=scan_id, created_at=scan["created_at"], publication_status=status, job_id=job["job_id"],
                           artifacts=artifacts, publication_error=error or None,
-                          finish_design=FinishDesign.model_validate(store.get_finish_design(scan_id, job["job_id"])))
+                          finish_design=FinishDesign.model_validate(store.get_finish_design(scan_id, job["job_id"])),
+                          furniture_design=FurnitureDesign.model_validate(store.get_furniture_design(scan_id, job["job_id"])))
 
 
-@router.put("/scans/{scan_id}/finishes", response_model=FinishDesign)
-def save_finishes(scan_id: str, body: FinishDesignUpdate, request: Request) -> FinishDesign:
+@router.post("/scans/{scan_id}/edit-sessions")
+def create_edit_session(scan_id: str, request: Request, response: Response) -> dict[str, Any]:
+    _scan_or_404(_store(request), scan_id)
+    response.headers["Cache-Control"] = "no-store"
+    return start_session(scan_id, request)
+
+
+@router.get("/scans/{scan_id}/edit-sessions/{session_id}")
+def edit_session_status(scan_id: str, session_id: str, request: Request, response: Response) -> dict[str, Any]:
+    session = browser_session(scan_id, request)
+    if session_id != session["session_id"]:
+        raise not_found("EDIT_SESSION_NOT_FOUND", "La sesión de edición no existe.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"approved": bool(session["approved"]), "expires_at": session["expires_at"]}
+
+
+@router.post("/scans/{scan_id}/edit-sessions/{session_id}/approve", status_code=204)
+def confirm_edit_session(scan_id: str, session_id: str, body: EditApproval, request: Request) -> Response:
+    approve_session(scan_id, session_id, body.signature, request)
+    return Response(status_code=204)
+
+
+def _editable_geometry(scan_id: str, job_id: str, request: Request) -> dict[str, Any]:
     store = _store(request)
     _scan_or_404(store, scan_id)
     job = store.completed_job(scan_id)
     if job is None:
         raise not_found("MODEL_NOT_READY", "El escaneo todavía no tiene un modelo procesado.")
-    if job["job_id"] != body.job_id:
+    if job["job_id"] != job_id:
         raise conflict("FINISH_DESIGN_CONFLICT", "El modelo cambió. Recárgalo para consultar el diseño actual.")
     if job["parameters"].get("model_mode") not in {"structure", "both"}:
         raise conflict("STRUCTURE_NOT_AVAILABLE", "El escaneo no tiene una capa de Estructura.")
-    path = _settings(request).scan_dir(scan_id) / "jobs" / body.job_id / "output" / "result.json"
+    path = _settings(request).scan_dir(scan_id) / "jobs" / job_id / "output" / "result.json"
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
-        supported = {surface["id"] for surface in result["spatial_result"]["surfaces"]}
+        return result["spatial_result"]
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise conflict("FINISH_GEOMETRY_UNAVAILABLE", "No se pudieron leer las superficies del escaneo.") from exc
+
+
+@router.put("/scans/{scan_id}/finishes", response_model=FinishDesign, dependencies=[Depends(require_edit_permission)])
+def save_finishes(scan_id: str, body: FinishDesignUpdate, request: Request) -> FinishDesign:
+    geometry = _editable_geometry(scan_id, body.job_id, request)
+    supported = {surface["id"] for surface in geometry["surfaces"]}
     unknown = body.surfaces.keys() - supported
     if unknown:
         raise bad_request("UNKNOWN_FINISH_SURFACE", f"El escaneo no contiene estas superficies: {', '.join(sorted(unknown))}.")
     surfaces = {sid: finish.model_dump() for sid, finish in body.surfaces.items() if finish.texture or finish.color}
-    revision = store.save_finish_design(scan_id, body.job_id, body.revision, surfaces)
+    revision = _store(request).save_finish_design(scan_id, body.job_id, body.revision, surfaces)
     if revision is None:
         raise conflict("FINISH_DESIGN_CONFLICT", "Otro visor guardó cambios. Recarga el escaneo para consultar el diseño actual.")
     return FinishDesign(revision=revision, surfaces=surfaces)
+
+
+def _in_floor(x: float, z: float, polygon: list) -> bool:
+    inside = False
+    for (x1, _, z1), (x2, _, z2) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (z1 > z) != (z2 > z) and x < (x2 - x1) * (z - z1) / (z2 - z1) + x1:
+            inside = not inside
+    return inside
+
+
+@router.put("/scans/{scan_id}/furniture", response_model=FurnitureDesign, dependencies=[Depends(require_edit_permission)])
+def save_furniture(scan_id: str, body: FurnitureDesignUpdate, request: Request) -> FurnitureDesign:
+    geometry = _editable_geometry(scan_id, body.job_id, request)
+    floor = next((surface["vertices"] for surface in geometry["surfaces"] if surface.get("kind") == "floor"), [])
+    if geometry.get("coordinate_system", {}).get("unit") != "m" or len(floor) < 3:
+        raise conflict("METRIC_FLOOR_REQUIRED", "Colocar muebles requiere un suelo con escala métrica.")
+    settings = _settings(request)
+    if len(body.objects) > settings.furniture_max_items or len({item.item_id for item in body.objects}) != len(body.objects):
+        raise bad_request("INVALID_FURNITURE_LAYOUT", "Hay demasiados muebles o hay identificadores repetidos.")
+    for item in body.objects:
+        if not _in_floor(item.x, item.z, floor):
+            raise bad_request("FURNITURE_OUTSIDE_FLOOR", "Coloca el punto de apoyo de los muebles dentro del piso.")
+        if max(item.width_m, item.depth_m, item.height_m) > settings.furniture_max_dimension_m:
+            raise bad_request("FURNITURE_SIZE_LIMIT", f"Las dimensiones no pueden superar {settings.furniture_max_dimension_m:g} m.")
+    revision = _store(request).save_furniture_design(scan_id, body.job_id, body.revision,
+                                                   [item.model_dump() for item in body.objects])
+    if revision is None:
+        raise conflict("FURNITURE_DESIGN_CONFLICT", "Otro visor guardó una distribución. Recarga el escaneo para consultarla.")
+    return FurnitureDesign(revision=revision, objects=body.objects)
 
 
 class ViewerCORS:
@@ -468,11 +529,18 @@ class ViewerCORS:
     def __init__(self, app, *, origins, max_age):
         options = {"allow_origins": list(origins), "allow_credentials": False, "max_age": max_age}
         self.read = CORSMiddleware(app, **options, allow_methods=["GET"])
-        self.finish = CORSMiddleware(app, **options, allow_methods=["GET", "PUT"], allow_headers=["Content-Type"])
+        self.finish = CORSMiddleware(app, **options, allow_methods=["GET", "PUT"], allow_headers=["Authorization", "Content-Type"])
+        self.edit = CORSMiddleware(app, **options, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
 
     async def __call__(self, scope, receive, send):
-        is_finish = scope["type"] == "http" and re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/finishes", scope["path"])
-        await (self.finish if is_finish else self.read)(scope, receive, send)
+        middleware = self.read
+        if scope["type"] == "http":
+            path = scope["path"]
+            if re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/(finishes|furniture)", path):
+                middleware = self.finish
+            elif re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/edit-sessions(/[0-9a-f]{32})?", path):
+                middleware = self.edit
+        await middleware(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, storage: StorageBackend | None = None) -> FastAPI:

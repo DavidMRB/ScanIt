@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { parseGlb } from '../src/glb.js';
 import { ModelViewer } from '../src/viewer.js';
-import { fakeRenderer, fixtureBytes } from './helpers.js';
+import { fakeRenderer, fixture, fixtureBytes } from './helpers.js';
 
 function makeViewer() {
   const container = document.createElement('div');
@@ -48,6 +48,33 @@ describe('capas del modelo (modo estructura / detalle)', () => {
     viewer.setModel(scene);
     return { viewer, scene, asset };
   }
+
+  it('pone una pared horizontal en planta y alinea las UV sin mover la estructura', async () => {
+    const { viewer } = await layered();
+    const spatial = JSON.parse(fixture('result-validated.json')).spatial_result;
+    const transform = new THREE.Matrix4().makeRotationY(0.23);
+    for (const surface of spatial.surfaces) {
+      surface.vertices = surface.vertices.map((vertex) => new THREE.Vector3(...vertex).applyMatrix4(transform).toArray());
+    }
+    spatial.coordinate_system.plan_reference_wall_id = 'wall-1';
+    const structure = viewer.layers.structure;
+    structure.geometry.applyMatrix4(transform);
+    const position = structure.geometry.getAttribute('position');
+    const verticesBefore = position.array.slice();
+    expect(viewer.setPlanGeometry(spatial)).toBe(true);
+    expect(viewer.configureSurfaceFinishes(spatial)).not.toBeNull();
+    viewer.plan();
+    viewer.camera.updateMatrixWorld();
+    const [start, end] = spatial.surfaces.find((surface) => surface.id === 'wall-1').vertices;
+    const project = (point) => new THREE.Vector3(...point).project(viewer.camera);
+    expect(project(start).y).toBeCloseTo(project(end).y, 6);
+    const uv = structure.geometry.getAttribute('uv1');
+    const round = (value) => Math.round(value * 1e5);
+    expect(new Set([0, 1, 2, 3].map((index) => round(uv.getX(index)))).size).toBe(2);
+    expect(new Set([0, 1, 2, 3].map((index) => round(uv.getY(index)))).size).toBe(2);
+    expect(position.array).toEqual(verticesBefore);
+    viewer.dispose();
+  });
 
   it('el GLB del backend trae un nodo por capa y la estructura va primero', async () => {
     const { scene, asset } = await layered();

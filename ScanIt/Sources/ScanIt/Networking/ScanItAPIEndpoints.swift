@@ -23,10 +23,10 @@ private struct CreateScanBody: Encodable {
     }
 }
 
-/// `POST /scans/{id}/process`: solo se envía el modo del modelo (`parameters.model_mode`).
+/// `POST /scans/{id}/process`: modo del modelo y forma de la habitación.
 private struct CreateJobBody: Encodable {
     let modelMode: ModelMode
-    let alignWalls: Bool
+    let roomShape: RoomShape
 
     enum CodingKeys: String, CodingKey {
         case parameters
@@ -34,17 +34,17 @@ private struct CreateJobBody: Encodable {
 
     private struct Parameters: Encodable {
         let modelMode: String
-        let alignWalls: Bool
+        let roomShape: String
 
         enum CodingKeys: String, CodingKey {
             case modelMode = "model_mode"
-            case alignWalls = "align_walls"
+            case roomShape = "room_shape"
         }
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(Parameters(modelMode: modelMode.rawValue, alignWalls: alignWalls), forKey: .parameters)
+        try c.encode(Parameters(modelMode: modelMode.rawValue, roomShape: roomShape.rawValue), forKey: .parameters)
     }
 }
 
@@ -200,9 +200,9 @@ extension ScanItAPIClient {
     }
 
     /// `POST /scans/{id}/process`: crea el job con el modo de modelo elegido y responde `202` de inmediato.
-    func createJob(scanID: String, mode: ModelMode = .default, alignWalls: Bool = false,
+    func createJob(scanID: String, mode: ModelMode = .default, roomShape: RoomShape = .auto,
                    session: URLSession = .shared) async throws -> JobResponse {
-        let body = try JSONEncoder().encode(CreateJobBody(modelMode: mode, alignWalls: alignWalls))
+        let body = try JSONEncoder().encode(CreateJobBody(modelMode: mode, roomShape: roomShape))
         return try await perform(jsonRequest("scans/\(scanID)/process", method: "POST", body: body),
                                  as: JobResponse.self, session: session)
     }

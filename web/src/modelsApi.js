@@ -88,6 +88,8 @@ export function parseModelsResponse(body) {
     scanId: data.scan_id, jobId: String(data.job_id ?? ''), publicationStatus: data.publication_status,
     createdAt: typeof data.created_at === 'string' ? data.created_at : null, artifacts,
     finishDesign: parseFinishDesign(data.finish_design),
+    furnitureDesign: Number.isSafeInteger(data.furniture_design?.revision) && Array.isArray(data.furniture_design.objects)
+      ? data.furniture_design : null,
   };
 }
 

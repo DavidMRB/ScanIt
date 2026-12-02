@@ -182,6 +182,9 @@ button:disabled { opacity: 0.45; cursor: default; }
 .finish-actions [data-role='finish-save'] { background: var(--accent-strong); color: #fff; }
 .finish-status { color: var(--muted); font-size: 12px; }
 .finish-status:empty { display: none; }
+[data-role='edit-code'] { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.furniture-size { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.furniture-editor input { width: 100%; min-width: 0; padding-inline: 6px; }
 
 .labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .label {

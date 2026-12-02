@@ -35,8 +35,10 @@ JOB_PARAMETER_TYPES: dict[str, type] = {
     "mvs_geom_consistency": bool,
     "model_mode": str,
     "align_walls": bool,       # interruptor de la app: endereza las paredes casi perpendiculares (shell.py)
+    "room_shape": str,
 }
 MATCHERS = ("exhaustive", "sequential")
+ROOM_SHAPES = ("auto", "rectangular", "irregular")
 
 
 def validate_job_parameters(parameters: dict[str, Any]) -> None:
@@ -54,6 +56,8 @@ def validate_job_parameters(parameters: dict[str, Any]) -> None:
         raise ValueError(f"'sfm_matcher' debe ser uno de {MATCHERS}")
     if parameters.get("model_mode", MODEL_MODES[0]) not in MODEL_MODES:
         raise ValueError(f"'model_mode' debe ser uno de {MODEL_MODES}")
+    if parameters.get("room_shape", "auto") not in ROOM_SHAPES:
+        raise ValueError(f"'room_shape' debe ser uno de {ROOM_SHAPES}")
 
 
 def resolve_model_mode(settings: Settings, job_parameters: dict[str, Any]) -> str:

@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var guideCollapsed = false
     @State private var confirmLeaveCapture = false
     @State private var showsScanLibrary = false
+    @State private var showsWebApproval = false
     #endif
 
     var body: some View {
@@ -30,6 +31,9 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $showsScanLibrary) {
             ScanLibraryView(library: flow.library)
+        }
+        .sheet(isPresented: $showsWebApproval) {
+            OwnerApprovalView(configuration: nil)
         }
         .confirmationDialog("¿Salir de la captura?", isPresented: $confirmLeaveCapture, titleVisibility: .visible) {
             Button("Salir y descartar", role: .destructive) { leaveCapture() }
@@ -97,9 +101,9 @@ struct ContentView: View {
         }
         return ReviewView(frames: capture.acceptedFrames, decision: session.metricReference.decision,
                           previousAttemptFrameCount: continuing ? flow.totalCount : nil,
-                          mode: flow.modelMode, alignWalls: flow.alignWalls,
-                          onConfirm: { mode, alignWalls in
-                              submit(mode: mode, alignWalls: alignWalls)
+                          mode: flow.modelMode, roomShape: flow.roomShape,
+                          onConfirm: { mode, roomShape in
+                              submit(mode: mode, roomShape: roomShape)
                           },
                           onContinueCapture: continueAction,
                           onDiscard: {
@@ -132,6 +136,10 @@ struct ContentView: View {
                         Label("Mis escaneos", systemImage: "square.stack.3d.up")
                     }
                     .buttonStyle(.scanItSecondary)
+                    Button { showsWebApproval = true } label: {
+                        Label("Autorizar edición web", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(.scanItSecondary)
                     #endif
                 }
                 .scanItCard()
@@ -144,6 +152,10 @@ struct ContentView: View {
                 .scanItCard()
                 ServerSettingsView()
                     .scanItCard()
+                #if os(iOS)
+                DeviceKeySettingsView()
+                    .scanItCard()
+                #endif
             }
             .padding()
         }
@@ -182,9 +194,9 @@ struct ContentView: View {
     }
 
     /// Confirma la revisión: sube los frames aceptados y sigue el job con el modo de modelo elegido.
-    private func submit(mode: ModelMode, alignWalls: Bool) {
+    private func submit(mode: ModelMode, roomShape: RoomShape) {
         flow.start(frames: capture.acceptedFrames, reference: session.metricReference, mode: mode,
-                   alignWalls: alignWalls)
+                   roomShape: roomShape)
         session.move(to: .upload)
     }
     #endif

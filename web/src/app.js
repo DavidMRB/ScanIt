@@ -10,6 +10,8 @@ import { NavigationPanel } from './navigationUi.js';
 import { FinishesPanel } from './finishesUi.js';
 import { saveFinishDesign } from './finishDesignApi.js';
 import { downloadModel, exportModel } from './exportModel.js';
+import { EditAccess } from './editAccess.js';
+import { FurniturePanel, saveFurniture } from './furniture.js';
 import { ModelViewer } from './viewer.js';
 
 const STATES = ['idle', 'loading', 'loaded', 'error'];
@@ -41,11 +43,21 @@ export class ViewerApp {
     this.session = null;
     this._build(root, config.embedded === true);
     this.viewer = createViewer(this.stage);
+    this.editAccess = new EditAccess(root, config.apiBaseUrl, this.fetchImpl, config.embedded);
+    this.furniture = new FurniturePanel(root, this.viewer, this.editAccess, {
+      embedded: config.embedded,
+      inspect: () => this.navigation?.setMode('inspect'),
+      save: (revision, objects) => saveFurniture({
+        apiBaseUrl: config.apiBaseUrl, scanId: this.session.models.scanId, jobId: this.session.models.jobId,
+        revision, objects, fetchImpl: this.fetchImpl, signal: this._abort.signal, token: this.editAccess.credential(),
+      }),
+    });
     this.finishes = new FinishesPanel(root, {
       onSave: (scanId, surfaces) => config.onFinishSave?.(scanId, surfaces),
       onPublish: (scanId, revision, surfaces) => saveFinishDesign({
         apiBaseUrl: this.config.apiBaseUrl, scanId, jobId: this.session.models.jobId, revision, surfaces,
         fetchImpl: this.fetchImpl, signal: this._abort.signal,
+        native: config.saveNativeFinish, credential: () => this.editAccess.credential(),
       }),
       onExport: (scanId) => this._exportModel(scanId),
     });
@@ -105,8 +117,38 @@ export class ViewerApp {
                 <output class="finish-status" data-role="finish-status" role="status"></output>
               </div>
             </details>
+            <details class="finishes" data-role="furniture" hidden>
+              <summary>Muebles</summary>
+              <div class="finish-editor furniture-editor">
+                <button type="button" data-role="furniture-plan">Vista desde arriba</button>
+                <label>Pieza <select data-role="furniture-items"></select></label>
+                <label>Tipo <select data-role="furniture-type"></select></label>
+                <div class="furniture-size">
+                  <label>Ancho (cm)<input type="number" min="1" step="any" data-role="furniture-width"></label>
+                  <label>Fondo (cm)<input type="number" min="1" step="any" data-role="furniture-depth"></label>
+                  <label>Alto (cm)<input type="number" min="1" step="any" data-role="furniture-height"></label>
+                </div>
+                <label>Giro (°) <input type="number" min="0" max="359" data-role="furniture-rotation"></label>
+                <div class="finish-actions">
+                  <button type="button" data-role="furniture-place">Colocar en el piso</button>
+                  <button type="button" data-role="furniture-remove">Quitar</button>
+                  <button type="button" data-role="furniture-save">Guardar distribución</button>
+                </div>
+                <output class="finish-status" role="status" data-role="furniture-status"></output>
+              </div>
+            </details>
             <button type="button" data-role="frame">Reencuadrar</button>
+            <button type="button" data-role="plan" hidden>Planta</button>
             <button type="button" data-role="reload">Recargar</button>
+            <details class="finishes" data-role="edit-access" hidden>
+              <summary>Autorizar edición</summary>
+              <div class="finish-editor">
+                <button type="button" data-role="edit-authorize">Mostrar código QR</button>
+                <img data-role="edit-qr" width="195" height="195" alt="Código para autorizar la edición" hidden>
+                <code data-role="edit-code" hidden></code>
+                <output role="status" data-role="edit-status"></output>
+              </div>
+            </details>
             <form class="eye-height" data-role="eye-height-form" autocomplete="off" hidden>
               <label>Altura de ojos (cm) <input data-role="eye-height" inputmode="decimal" aria-describedby="eye-height-status"></label>
               <button type="submit" data-role="eye-height-apply">Aplicar</button>
@@ -167,6 +209,11 @@ export class ViewerApp {
       this.load(this.input.value.trim());
     });
     q('frame').addEventListener('click', () => this.viewer.frame());
+    this.planButton = q('plan');
+    this.planButton.addEventListener('click', () => {
+      this.navigation?.setMode('inspect');
+      this.viewer.plan?.();
+    });
     const sheet = q('sheet');
     const toggle = q('sheet-toggle');
     // En pantallas pequeñas el panel es una hoja plegable; `aria-expanded` refleja su estado.
@@ -215,6 +262,7 @@ export class ViewerApp {
   _updatePhotosVisibility(view) {
     this.photosEl.hidden = view === 'detail' || !this.viewer.hasStructurePhotos?.();
     this.finishes.setLayer(view);
+    this.furniture.setLayer(view);
   }
 
   /** @param {'structure' | 'detail' | 'both'} view */
@@ -239,6 +287,9 @@ export class ViewerApp {
     this._abort?.abort();
     const abort = new AbortController();
     this._abort = abort;
+    this.planButton.hidden = true;
+    this.editAccess.load(null, null);
+    this.furniture.load(null, null);
     this._resetInfo();
     this._contentValue = null;
     this.layersEl.hidden = true;
@@ -300,7 +351,10 @@ export class ViewerApp {
       const { metricStatus, rows, notes } = describeResult(result);
       this.infoEl.dataset.metric = metricStatus;
       this.navigation?.setResult(result);
+      this.planButton.hidden = !this.viewer.setPlanGeometry?.(result?.spatial_result);
       const finishes = this.viewer.configureSurfaceFinishes?.(result?.spatial_result);
+      this.furniture.load(result?.spatial_result, this.session.models?.furnitureDesign);
+      if ((finishes && this.session.models?.finishDesign) || this.furniture.available) this.editAccess.load(scanId, options.signal);
       this.finishes.load(finishes, scanId, this.config.loadFinishes?.(scanId), this.session.models?.finishDesign);
       this.finishes.setLayer(this.viewer.layerView);
       for (const [label, value] of rows) this._row(label, value);
@@ -339,6 +393,7 @@ export class ViewerApp {
     this._abort?.abort();
     this.navigation?.dispose();
     this.calibrationSheet?.dispose();
+    this.furniture.dispose();
     this.viewer.dispose();
   }
 }

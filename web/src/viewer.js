@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewerError } from './errors.js';
 import { WalkController, WalkLimits, clampTarget, eyeHeightFor } from './navigation.js';
 import { SurfaceFinishes } from './surfaceFinishes.js';
+import { planCoordinates, roomAxes } from './roomAxes.js';
 
 const BACKGROUND = 0x2b3036;
 const DOUBLE_TAP_MS = 300;
@@ -62,6 +63,7 @@ export class ModelViewer {
     this.mode = 'inspect';
     this.walk = new WalkController(this.camera, this.renderer.domElement);
     this.navigation = null;
+    this.planGeometry = null;
     this._saved = null;
     this._frameCallbacks = new Set();
     this._lastTime = null;
@@ -304,6 +306,38 @@ export class ModelViewer {
     return this.surfaceFinishes;
   }
 
+  setPlanGeometry(spatial) {
+    const floor = spatial?.surfaces?.find((surface) => surface?.kind === 'floor')?.vertices;
+    const valid = Array.isArray(floor) && floor.length >= 3 && floor.every((point) =>
+      Array.isArray(point) && point.length === 3 && point.every(Number.isFinite));
+    this.planGeometry = valid ? { floor, axes: roomAxes(spatial) } : null;
+    return valid;
+  }
+
+  plan() {
+    if (!this.planGeometry) return;
+    const { floor, axes } = this.planGeometry;
+    const box = new THREE.Box2().setFromPoints(floor.map(([x, , z]) => new THREE.Vector2(...planCoordinates(x, z, axes))));
+    const center = box.getCenter(new THREE.Vector2());
+    const size = box.getSize(new THREE.Vector2());
+    const target = new THREE.Vector3(
+      axes.originX + center.x * axes.x - center.y * axes.z,
+      floor[0][1],
+      axes.originZ + center.x * axes.z + center.y * axes.x,
+    );
+    const span = Math.max(size.y, size.x / this.camera.aspect);
+    const clearance = span * 0.6 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const height = clearance + Math.max(0, (this.navigation?.limits.bounds.max[1] ?? target.y) - target.y);
+    const lean = height * 0.001;
+    const damping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update(); // Consume la inercia de la órbita antes de orientar la planta.
+    this.controls.target.copy(target);
+    this.camera.position.copy(target).add(new THREE.Vector3(-axes.z * lean, height, axes.x * lean));
+    this.controls.update();
+    this.controls.enableDamping = damping;
+  }
+
   setStructurePhotos(enabled) {
     if (!this.structurePhotos) return;
     const photos = this.structurePhotos;
@@ -325,6 +359,7 @@ export class ModelViewer {
     }
     disposeObject(this.model);
     this.model = null;
+    this.planGeometry = null;
     this.layers = null;
     this.layerView = 'all';
     this.stats = { primitive: 'none', vertices: 0, triangles: 0, points: 0 };

@@ -102,9 +102,9 @@ def scale_stage(ctx: JobContext, colmap_workspace: Path) -> dict[str, Any]:
 
 
 def geometry_settings(settings: Settings, parameters: dict[str, Any]) -> Settings:
-    """Configuración de la geometría del job: `align_walls` (interruptor de la app) activa o desactiva el
-    enderezado de paredes (`shell_align_switch_deg` o 0); sin el parámetro manda el valor del servidor."""
-    align = parameters.get("align_walls")
+    """La forma explícita prevalece sobre el interruptor de los clientes anteriores."""
+    shape = parameters.get("room_shape")
+    align = shape == "rectangular" if shape is not None else parameters.get("align_walls")
     if align is None:
         return settings
     return replace(settings, shell_orthogonalize_deg=settings.shell_align_switch_deg if align else 0.0)
@@ -125,7 +125,8 @@ def geometry_stage(ctx: JobContext, colmap_workspace: Path, scale: dict[str, Any
     ctx.log(f"Geometría: {len(points)} puntos ({source}); escala {scale['scale_factor']}")
     result = process_geometry(points, colors, poses["images"], ctx.store.frame_metadata(ctx.job["scan_id"]),
                               scale["scale_factor"], geometry_settings(ctx.settings, ctx.job["parameters"]), source, warnings,
-                              build_mesh=ctx.settings.geometry_build_mesh and mode != "structure")
+                              build_mesh=ctx.settings.geometry_build_mesh and mode != "structure",
+                              room_shape=ctx.job["parameters"].get("room_shape"))
     out = colmap_workspace.parent / "geometry"
     out.mkdir(parents=True, exist_ok=True)
     o3d.io.write_point_cloud(str(out / "cloud.ply"), result.cloud)
@@ -167,6 +168,10 @@ def conversion_stage(ctx: JobContext, colmap_workspace: Path, geometry: Geometry
     output.mkdir(parents=True, exist_ok=True)
     unit = geometry.spatial_result["coordinate_system"]["unit"]
     extras = glb_extras(scan_id, job_id, unit, scale, geometry.quality["cloud_source"], geometry.transform, mode)
+    coordinates = geometry.spatial_result["coordinate_system"]
+    for field in ("room_shape", "plan_reference_wall_id"):
+        if field in coordinates:
+            extras["coordinate_system"][field] = coordinates[field]
     photos = None
     if mode != "detail" and ctx.settings.structure_photos_enabled:
         photos = StructurePhotoSource(colmap_workspace, ctx.scan_dir / "frames", geometry.transform, ctx.settings)

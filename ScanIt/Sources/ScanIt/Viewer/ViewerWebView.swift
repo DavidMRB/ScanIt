@@ -114,6 +114,7 @@ struct ViewerWebView: UIViewRepresentable {
 
         let controller = WKUserContentController()
         controller.add(WeakScriptMessageHandler(context.coordinator), name: "scanitViewer")
+        controller.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "scanitEdit")
         controller.addUserScript(WKUserScript(source: configuration.injectionScript(captureThumbnail: onThumbnail != nil),
                                               injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webConfiguration.userContentController = controller
@@ -149,11 +150,12 @@ struct ViewerWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "scanitViewer")
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "scanitEdit", contentWorld: .page)
         webView.stopLoading()
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKDownloadDelegate {
         private let bridge: ViewerBridge
         private let configuration: ViewerConfiguration
         private let onThumbnail: ((Data) -> Void)?
@@ -174,6 +176,21 @@ struct ViewerWebView: UIViewRepresentable {
             case .thumbnail(let data): onThumbnail?(data)
             case .finishes(let data): configuration.saveFinishes(data)
             default: bridge.handle(parsed)
+            }
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+            let source = message.frameInfo.request.url
+            guard message.name == "scanitEdit", message.frameInfo.isMainFrame,
+                  source?.scheme == ViewerAssets.scheme, source?.host == ViewerAssets.host,
+                  let payload = message.body as? String else {
+                replyHandler(nil, "La solicitud de guardado no es válida.")
+                return
+            }
+            Task {
+                do { replyHandler(try await OwnerEditing.saveFinish(payload, configuration: configuration), nil) }
+                catch { replyHandler(nil, error.localizedDescription) }
             }
         }
 
@@ -255,6 +272,7 @@ struct ViewerScreen: View {
     @State private var reloadCount = 0
     @State private var exported: ModelExport?
     @State private var exportDirectory: URL?
+    @State private var showOwnerApproval = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -265,16 +283,23 @@ struct ViewerScreen: View {
                 .id(reloadCount)
                 .ignoresSafeArea()
 
-            Button(action: onClose) {
-                Label("Cerrar", systemImage: "xmark.circle.fill")
-                    .labelStyle(.titleAndIcon)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+            HStack {
+                Button(action: onClose) {
+                    Label("Cerrar", systemImage: "xmark.circle.fill")
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .accessibilityLabel("Cerrar el visor 3D")
+                if bridge.loadState == .loaded {
+                    Button("Autorizar web", systemImage: "qrcode.viewfinder") { showOwnerApproval = true }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
             }
             .padding(.leading, 12)
             .padding(.top, 8)
-            .accessibilityLabel("Cerrar el visor 3D")
 
             if bridge.loadState == .error {
                 VStack(spacing: 12) {
@@ -300,6 +325,7 @@ struct ViewerScreen: View {
         .sheet(item: $exported, onDismiss: cleanExport) { file in
             ModelShareSheet(url: file.url)
         }
+        .sheet(isPresented: $showOwnerApproval) { OwnerApprovalView(configuration: configuration) }
         .alert("Exportar GLB", isPresented: Binding(
             get: { bridge.exportError != nil }, set: { if !$0 { bridge.exportError = nil } }
         )) {

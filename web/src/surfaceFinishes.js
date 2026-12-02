@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { planCoordinates, roomAxes } from './roomAxes.js';
 
 export const FINISHES = {
   plaster: { label: 'Estuco', width: 0.5, height: 0.5 },
@@ -68,6 +69,7 @@ export class SurfaceFinishes {
     const position = geometry.getAttribute('position');
     if (!position || !spatial.surfaces.length) return null;
     const projected = new Float32Array(position.count * 2);
+    const axes = roomAxes(spatial);
     const surfaces = [];
     let firstVertex = 0;
     let firstIndex = 0;
@@ -85,7 +87,8 @@ export class SurfaceFinishes {
         const vertex = firstVertex + offset;
         if (position.getX(vertex) !== Math.fround(x) || position.getY(vertex) !== Math.fround(y) || position.getZ(vertex) !== Math.fround(z)) return null;
         const [ox, oy, oz] = origin;
-        projected.set(kind === 'wall' ? [((x - ox) * dx + (z - oz) * dz) / length, y - oy] : [x, z], vertex * 2);
+        const uv = kind === 'wall' ? [((x - ox) * dx + (z - oz) * dz) / length, y - oy] : planCoordinates(x, z, axes);
+        projected.set(uv, vertex * 2);
       }
       const count = (vertices.length - 2) * 3;
       const index = geometry.index;

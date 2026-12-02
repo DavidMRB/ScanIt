@@ -6,12 +6,14 @@ desconocida (escala `S`, rotación con inclinación, traslación). Las poses de
 cámara son coherentes con ambos mundos, como las de un SfM real."""
 
 import json
+from copy import deepcopy
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from scanit.config import Settings
+from scanit import geometry
 from scanit.geometry import process_geometry
 from scanit.pipeline_error import PipelineError
 
@@ -139,6 +141,29 @@ def test_rectangular_room_is_oriented_scaled_and_decomposed(rect_result):
     assert r.transform["scale_applied"] is True and r.quality["gravity_spread"]["max_deg"] < 0.5
     # La habitación está girada 25° respecto a los ejes: dos grupos de paredes perpendiculares.
     assert len(r.dimensions["wall_groups"]) == 2
+
+
+def test_room_heading_keeps_lengths_and_rotates_the_cloud_with_the_surfaces(settings, monkeypatch):
+    points, colors, images, frames = scene(RECT, density=120)
+    detected = []
+    detect = geometry.detect_planes
+
+    def same_planes(cloud, diagonal, config):
+        if not detected:
+            detected.extend(detect(cloud, diagonal, config))
+        return deepcopy(detected)
+
+    monkeypatch.setattr(geometry, "detect_planes", same_planes)
+    original = process_geometry(points, colors, images, frames, 1 / S, settings, build_mesh=False)
+    aligned = process_geometry(points, colors, images, frames, 1 / S, settings, build_mesh=False, room_shape="irregular")
+    assert aligned.dimensions["wall_lengths"] == original.dimensions["wall_lengths"]
+    reference = aligned.spatial_result["coordinate_system"]["plan_reference_wall_id"]
+    wall = next(surface for surface in aligned.spatial_result["surfaces"] if surface["id"] == reference)
+    assert wall["vertices"][0][2] == pytest.approx(wall["vertices"][1][2], abs=1e-8)
+    heading = np.asarray(aligned.transform["heading_rotation_scanit"])
+    expected = ((np.asarray(original.cloud.points) - original.transform["translation"]) @ heading.T
+                + aligned.transform["translation"])
+    assert np.allclose(aligned.cloud.points, expected, atol=1e-7)
 
 
 def test_surface_normals_point_into_the_room_and_match_vertex_winding(rect_result):

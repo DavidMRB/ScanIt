@@ -7,16 +7,16 @@ struct ReviewView: View {
     let frames: [CandidateFrame]
     let decision: ReferenceDecision?
     let previousAttemptFrameCount: Int?
-    let onConfirm: (ModelMode, Bool) -> Void
+    let onConfirm: (ModelMode, RoomShape) -> Void
     let onContinueCapture: (() -> Void)?
     let onDiscard: () -> Void
 
     @State private var mode: ModelMode
-    @State private var alignWalls: Bool
+    @State private var roomShape: RoomShape
 
     init(frames: [CandidateFrame], decision: ReferenceDecision?, previousAttemptFrameCount: Int? = nil,
-         mode: ModelMode = .default, alignWalls: Bool = false,
-         onConfirm: @escaping (ModelMode, Bool) -> Void, onContinueCapture: (() -> Void)? = nil,
+         mode: ModelMode = .default, roomShape: RoomShape = .auto,
+         onConfirm: @escaping (ModelMode, RoomShape) -> Void, onContinueCapture: (() -> Void)? = nil,
          onDiscard: @escaping () -> Void) {
         self.frames = frames
         self.decision = decision
@@ -25,7 +25,7 @@ struct ReviewView: View {
         self.onContinueCapture = onContinueCapture
         self.onDiscard = onDiscard
         _mode = State(initialValue: mode)
-        _alignWalls = State(initialValue: alignWalls)
+        _roomShape = State(initialValue: roomShape)
     }
 
     /// Miniaturas mostradas (repartidas por timestamp).
@@ -48,7 +48,7 @@ struct ReviewView: View {
                         .font(Theme.serif(.footnote))
                         .foregroundStyle(Theme.warn)
                 }
-                Button { onConfirm(mode, alignWalls) } label: {
+                Button { onConfirm(mode, roomShape) } label: {
                     Label("Comprobar y procesar", systemImage: "icloud.and.arrow.up")
                 }
                 .buttonStyle(.scanItPrimary)
@@ -101,9 +101,12 @@ struct ReviewView: View {
             Text(mode.summary)
                 .font(Theme.serif(.footnote))
                 .foregroundStyle(Theme.muted)
-            Toggle("Alinear paredes (esquinas a 90°)", isOn: $alignWalls)
-                .font(Theme.serif(.subheadline, weight: .semibold))
-            Text("Endereza las paredes casi perpendiculares para que la habitación sea un rectángulo. Útil si tu habitación es rectangular; si no lo es, déjalo apagado. Una pared muy inclinada no se toca.")
+            Text("Forma de la habitación").font(Theme.serif(.subheadline, weight: .semibold))
+            Picker("Forma de la habitación", selection: $roomShape) {
+                ForEach(RoomShape.allCases) { shape in Text(shape.title).tag(shape) }
+            }
+            .pickerStyle(.menu)
+            Text(roomShape.summary)
                 .font(Theme.serif(.footnote))
                 .foregroundStyle(Theme.muted)
         }

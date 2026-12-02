@@ -47,6 +47,11 @@ enum ScanDeletionSecurity {
         return key.publicKey.rawRepresentation.base64EncodedString()
     }
 
+    static func signEditAuthorization(_ message: Data) throws -> String {
+        guard let key = try deviceKey() else { throw Failure.wrongDevice }
+        return try key.signature(for: message).base64EncodedString()
+    }
+
     static func owns(_ scan: SavedScan) -> Bool {
         guard let expected = scan.deletionPublicKey, let key = try? deviceKey() else { return false }
         return key.publicKey.rawRepresentation.base64EncodedString() == expected

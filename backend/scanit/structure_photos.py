@@ -148,6 +148,8 @@ def structure_photo_atlas(surfaces: list[dict[str, Any]], colors: list[tuple[flo
         views.append(CameraView(f"{image['frame_id']}.jpg", rotation, translation, -rotation.T @ translation))
 
     gravity = np.asarray(source.transform["gravity_rotation_colmap_to_scanit"])
+    heading = np.asarray(source.transform.get("heading_rotation_scanit", np.eye(3)))
+    scanit_rotation = heading @ gravity
     origin = np.asarray(source.transform["translation"])
     scale = source.transform["scale_factor"]
     settings = source.settings
@@ -166,8 +168,8 @@ def structure_photo_atlas(surfaces: list[dict[str, Any]], colors: list[tuple[flo
 
     for index, (surface, color) in enumerate(zip(surfaces, colors, strict=True)):
         uv, samples, mask = _plane_samples(surface, size)
-        points = (samples - origin) @ gravity / scale
-        normal = np.asarray(surface["normal"]) @ gravity
+        points = (samples - origin) @ scanit_rotation / scale
+        normal = np.asarray(surface["normal"]) @ scanit_rotation
         tile = np.empty((size, size, 3), dtype=np.uint8)
         tile[:] = _srgb_bgr(color)
         best = np.zeros((size, size), dtype=np.float32)

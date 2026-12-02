@@ -7,23 +7,25 @@ export function parseFinishDesign(data) {
   return { revision: data.revision, surfaces: normalizeFinishes(data.surfaces) };
 }
 
-export async function saveFinishDesign({ apiBaseUrl, scanId, jobId, revision, surfaces, fetchImpl, signal }) {
+export async function saveFinishDesign({ apiBaseUrl, scanId, jobId, revision, surfaces, fetchImpl, signal, native, credential }) {
   let response;
+  const payload = JSON.stringify({ job_id: jobId, revision, surfaces: normalizeFinishes(surfaces) });
+  const token = native ? null : credential();
   try {
-    response = await fetchImpl(`${apiBaseUrl}/scans/${encodeURIComponent(scanId)}/finishes`, {
+    response = native ? await native(payload) : await fetchImpl(`${apiBaseUrl}/scans/${encodeURIComponent(scanId)}/finishes`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` },
       cache: 'no-store',
       credentials: 'omit',
       signal,
-      body: JSON.stringify({ job_id: jobId, revision, surfaces: normalizeFinishes(surfaces) }),
+      body: payload,
     });
   } catch (error) {
-    if (signal.aborted) throw error;
+    if (signal.aborted || native) throw new ViewerError('EDIT_NATIVE_CANCELLED', error?.message ?? String(error));
     throw new ViewerError('FINISH_SAVE_UNREACHABLE', 'No se pudo conectar con el backend para guardar los acabados.');
   }
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
+  const data = native ? response.body : await response.json().catch(() => null);
+  if (native ? !(response.status >= 200 && response.status < 300) : !response.ok) {
     throw new ViewerError(data?.error_code ?? 'FINISH_SAVE_FAILED', data?.message ?? 'El backend no pudo guardar los acabados.');
   }
   const design = parseFinishDesign(data);

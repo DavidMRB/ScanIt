@@ -14,6 +14,10 @@ Base local configurable mediante `SCANIT_API_BASE_URL`.
 | GET | `/scans/{scan_id}/measurements` | Obtener mediciones |
 | POST | `/scans/{scan_id}/measurement-references` | Registrar `m_real` |
 | PUT | `/scans/{scan_id}/finishes` | Guardar el diseño editable de un modelo de Estructura |
+| PUT | `/scans/{scan_id}/furniture` | Guardar la distribución de muebles |
+| POST | `/scans/{scan_id}/edit-sessions` | Solicitar autorización web de edición |
+| GET | `/scans/{scan_id}/edit-sessions/{session_id}` | Consultar la autorización de la sesión |
+| POST | `/scans/{scan_id}/edit-sessions/{session_id}/approve` | Confirmar el QR desde el iPhone de origen |
 | GET | `/scans/{scan_id}/models` | Obtener artefactos finales |
 | GET | `/health` | Comprobar que el backend responde ("Probar conexión" de la app) |
 | GET | `/calibration-board/sheet.pdf` | Hoja imprimible de la ScanIt Calibration Board |
@@ -49,6 +53,12 @@ Un valor distinto devuelve `400` (`INVALID_JOB_PARAMETERS`). El modo por defecto
 El resultado indica el modo en `model.mode` y `model.layers` (ver `storage-and-result.md`).
 
 ### Alinear paredes (`align_walls`)
+
+Las apps actualizadas envían `parameters.room_shape` con `auto`, `rectangular`
+o `irregular`. El parámetro explícito tiene precedencia sobre `align_walls`, que
+se conserva para clientes anteriores. Las tres opciones fijan el rumbo del
+resultado a una pared detectada. Solo `rectangular` solicita enderezar las
+esquinas si el recinto detectado es compatible. Véase la Task 015d.
 
 `parameters.align_walls` (booleano, opcional) es el interruptor de la app. Con `true`, las paredes que se
 desvían menos de `shell_align_switch_deg` (20° por defecto) de los ejes dominantes de la habitación se

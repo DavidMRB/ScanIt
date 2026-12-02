@@ -15,6 +15,13 @@ Representar el resultado geométrico producido por fotogrametría.
 - El origen, la orientación y la conversión aplicada deben quedar registrados
   en `coordinate_system`.
 
+En jobs que declaran `room_shape`, la transformación completa es
+`p_scanit = scale_factor * H @ G @ p_colmap + translation`. `G` orienta según la
+gravedad y `H` rota alrededor de Y para alinear la pared de referencia con +X.
+`coordinate_system.plan_reference_wall_id` identifica la pared utilizada si
+existe. El GLB usa las mismas posiciones que el resultado. En artefactos
+anteriores, la vista de planta y las UV de acabados se alinean en el visor.
+
 ```json
 {
   "schema_version": "1.0",

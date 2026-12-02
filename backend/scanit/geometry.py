@@ -11,14 +11,16 @@ Conversión de sistemas de coordenadas
   COLMAP tiene orientación y escala arbitrarias.
 * ARKit: mundo alineado con la gravedad (y arriba), cámara con x derecha, y
   arriba, z hacia atrás. `scanit-right-handed-y-up` (x derecha, y arriba, z
-  hacia el observador) coincide con el mundo de ARKit, así que ARKit → scanit
-  es la identidad y solo se necesita COLMAP → ARKit.
+  hacia el observador) conserva las convenciones de ARKit. La habitación
+  puede tener además una rotación de rumbo alrededor de Y.
 * Cámara OpenCV → cámara ARKit: `D = diag(1, -1, -1)`.
 * Para cada frame, `G_i = M_i · D · R_w2c,i` (con `M_i` la rotación
   cámara-a-mundo de ARKit y `R_w2c,i` la de COLMAP) lleva el mundo COLMAP al
   mundo ARKit. Se promedia `G_i` sobre los frames (mínimos cuadrados sobre
   SO(3)); su dispersión mide la consistencia de la gravedad.
-* Punto scanit = `scale_factor · G · p_colmap + offset`. `scale_factor` viene de
+* Punto scanit = `scale_factor · H · G · p_colmap + offset`. `H` es la rotación
+  de rumbo alrededor de Y (identidad si no se solicitó o no hay referencia).
+  `scale_factor` viene de
   la Task 006c; sin escala vale 1 y las unidades son arbitrarias. `offset`
   coloca el suelo en `y = 0` y el mínimo de x y z en 0 (`reconstruction_origin`).
 
@@ -39,7 +41,7 @@ import open3d as o3d
 from .config import Settings
 from .pipeline_error import PipelineError
 from .scale import quaternion_to_rotation
-from .shell import ShellResult, WallLine, build_shell, snap_walls_to_axes
+from .shell import ShellResult, WallLine, build_shell, rectangular_shell, snap_walls_to_axes
 
 _D = np.diag([1.0, -1.0, -1.0])
 _UP = np.array([0.0, 1.0, 0.0])
@@ -250,7 +252,7 @@ def _vertices_hull(hull: np.ndarray, y: float, upward: bool) -> list[list[float]
 def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[str, Any]],
                      frames: list[dict[str, Any]], scale_factor: float | None, settings: Settings,
                      source: str = "dense", warnings: list[dict[str, str]] | None = None,
-                     build_mesh: bool | None = None) -> GeometryResult:
+                     build_mesh: bool | None = None, *, room_shape: str | None = None) -> GeometryResult:
     """`build_mesh` (por defecto `settings.geometry_build_mesh`) controla la malla de Poisson: el modo
     "estructura" no la necesita."""
     warnings = list(warnings or [])
@@ -344,8 +346,15 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
     if settings.shell_enabled:
         lines = [WallLine(np.array([w.normal[0], w.normal[2]]), float(w.d), extents[i][1], extents[i][2],
                           len(w.points), i) for i, w in enumerate(walls)]
-        lines, alignment = snap_walls_to_axes(lines, settings)
-        shell = build_shell(lines, diag, settings, cloud[:, [0, 2]])
+        cloud_xz = cloud[:, [0, 2]]
+        if room_shape is None:
+            lines, alignment = snap_walls_to_axes(lines, settings)
+            shell = build_shell(lines, diag, settings, cloud_xz)
+        else:
+            alignment = None
+            shell = build_shell(lines, diag, settings, cloud_xz)
+            if shell is not None and room_shape == "rectangular":
+                shell, alignment = rectangular_shell(shell, lines, diag, settings, cloud_xz)
         if shell is None:
             warnings.append({"code": "SHELL_NOT_BUILT",
                              "message": f"No se pudo cerrar la habitación: se necesitan al menos "
@@ -358,6 +367,9 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
                                  "message": f"{len(alignment['snapped'])} pared(es) se enderezaron a los ejes de la "
                                             f"habitación (tolerancia {settings.shell_orthogonalize_deg:g}°): la forma "
                                             "es una versión regularizada de lo observado."})
+    if room_shape == "rectangular" and shell_alignment is None:
+        warnings.append({"code": "RECTANGULAR_SHAPE_NOT_APPLIED",
+                         "message": "No se detectaron cuatro paredes compatibles con un rectángulo; se conservó la forma reconstruida."})
     if shell is not None:
         top_fallback = float(np.percentile(cloud[:, 1], 99))
         built = _shell_surfaces(shell, floor_y, ceiling_y, top_fallback, floor_inferred, ceiling_inferred)
@@ -365,11 +377,16 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
         built = _legacy_surfaces(walls, extents, floor, ceiling, floor_y, ceiling_y, cloud, diag, settings)
     surfaces, points_out, segments = built["surfaces"], built["measurement_points"], built["segments"]
     wall_lengths, corners, wall_normals = built["wall_lengths"], built["corners"], built["wall_normals"]
+    reference, heading = _plan_heading(surfaces, segments) if room_shape else (None, np.eye(3))
+    if room_shape and reference is None:
+        warnings.append({"code": "PLAN_ORIENTATION_NOT_APPLIED",
+                         "message": "No se detectó una pared que permita orientar la planta."})
 
     # 6. Agrupación de paredes por orientación (módulo 180°).
     groups: list[dict[str, Any]] = []
     for wall_id, normal in wall_normals:
-        yaw = float(np.degrees(np.arctan2(normal[1], normal[0])) % 180)
+        oriented = heading @ np.array([normal[0], 0.0, normal[1]])
+        yaw = float(np.degrees(np.arctan2(oriented[2], oriented[0])) % 180)
         for group in groups:
             delta = abs(yaw - group["yaw_deg"])
             if min(delta, 180 - delta) <= settings.plane_merge_angle_deg:
@@ -388,25 +405,33 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
                                & (cloud <= surface_vertices.max(axis=0) + margin), axis=1))[0]
         pcd = pcd.select_by_index(keep)
         cloud = np.asarray(pcd.points)
-        env_min, env_max = surface_vertices.min(axis=0), surface_vertices.max(axis=0)
+        enclosure = surface_vertices
     else:
-        env_min, env_max = cloud.min(axis=0), cloud.max(axis=0)
+        enclosure = cloud
     mesh = None
     if settings.geometry_build_mesh if build_mesh is None else build_mesh:
         mesh = _build_mesh(pcd, cameras, diag, settings)
 
-    # 8. Traslación al origen: suelo en y = 0, mínimo de x y z en 0.
+    # 8. Rumbo común a estructura, detalle y mediciones. Después, suelo en y = 0
+    # y mínimos de x y z del recinto orientado en 0.
+    oriented_enclosure = enclosure @ heading.T if reference else enclosure
+    env_min, env_max = oriented_enclosure.min(axis=0), oriented_enclosure.max(axis=0)
     offset = np.array([env_min[0], floor_y, env_min[2]])
 
     def shift(p) -> list[float]:
-        return [float(p[k] - offset[k]) for k in range(3)]
+        return (heading @ p - offset).tolist()
 
     for surface in surfaces:
         surface["vertices"] = [shift(v) for v in surface["vertices"]]
+        surface["normal"] = (heading @ surface["normal"]).tolist()
     for item in points_out:
         item["position"] = shift(item["position"])
     for seg in segments:
         seg["start"], seg["end"] = shift(seg["start"]), shift(seg["end"])
+    if reference:
+        pcd.rotate(heading, center=(0, 0, 0))
+        if mesh is not None:
+            mesh.rotate(heading, center=(0, 0, 0))
     pcd.translate(-offset)
     if mesh is not None:
         mesh.translate(-offset)
@@ -423,6 +448,10 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
         "surfaces": surfaces, "segments": segments, "measurement_points": points_out,
         "bounds": {"min": bounds_min.tolist(), "max": bounds_max.tolist()},
     }
+    if room_shape:
+        spatial["coordinate_system"]["room_shape"] = room_shape
+    if reference:
+        spatial["coordinate_system"]["plan_reference_wall_id"] = reference
     dimensions = {
         "unit": unit,
         "room_height": None if ceiling_y is None else float(ceiling_y - floor_y),
@@ -446,7 +475,32 @@ def process_geometry(points: np.ndarray, colors: np.ndarray, images: list[dict[s
     transform = {"gravity_rotation_colmap_to_scanit": g.tolist(), "scale_factor": factor,
                  "scale_applied": bool(scale_factor), "translation": (-offset).tolist(),
                  "formula": "p_scanit = scale_factor * G @ p_colmap + translation"}
+    if reference:
+        transform["heading_rotation_scanit"] = heading.tolist()
+        transform["formula"] = "p_scanit = scale_factor * H @ G @ p_colmap + translation"
     return GeometryResult(spatial, dimensions, quality, transform, warnings, pcd, mesh)
+
+
+def _plan_heading(surfaces: list[dict], segments: list[dict]) -> tuple[str | None, np.ndarray]:
+    """Rumbo de la base observada más larga, en el cuadrante de +X."""
+    observed = {s["id"] for s in surfaces if s["kind"] == "wall" and not s.get("inferred")}
+    best_length = 0.0
+    reference, rotation = None, np.eye(3)
+    for segment in segments:
+        if segment["kind"] != "wall_base" or segment["surface_ids"][0] not in observed:
+            continue
+        delta = np.subtract(segment["end"], segment["start"])
+        x, _, z = delta
+        length = np.hypot(x, z)
+        if length <= best_length:
+            continue
+        best_length = length
+        reference = segment["surface_ids"][0]
+        if x < 0 or (x == 0 and z < 0):
+            x, z = -x, -z
+        cosine, sine = x / length, z / length
+        rotation = np.array([[cosine, 0, sine], [0, 1, 0], [-sine, 0, cosine]])
+    return reference, rotation
 
 
 def _interior_side(wall: Plane, side_points: np.ndarray | None, diag: float, settings: Settings) -> int | None:

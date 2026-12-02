@@ -257,6 +257,10 @@ class SurfaceFinish(Strict):
     color: Annotated[str, Field(pattern=r"^(#[0-9A-Fa-f]{6})?$")] = ""
 
 
+class EditApproval(Strict):
+    signature: str = Field(min_length=88, max_length=88)
+
+
 SurfaceIdentifier = Annotated[str, Field(pattern=r"^(wall|floor|ceiling)-[0-9]+$", max_length=64)]
 
 
@@ -266,6 +270,26 @@ class FinishDesign(Strict):
 
 
 class FinishDesignUpdate(FinishDesign):
+    job_id: Identifier
+
+
+class FurnitureItem(Strict):
+    item_id: Identifier
+    kind: Literal["chair", "desk", "table", "sofa", "bed", "shelf"]
+    x: Finite
+    z: Finite
+    width_m: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    depth_m: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    height_m: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    rotation_degrees: Annotated[float, Field(ge=0, lt=360, allow_inf_nan=False)]
+
+
+class FurnitureDesign(Strict):
+    revision: Annotated[int, Field(strict=True, ge=0)]
+    objects: list[FurnitureItem]
+
+
+class FurnitureDesignUpdate(FurnitureDesign):
     job_id: Identifier
 
 
@@ -279,6 +303,7 @@ class ModelsResponse(Strict):
     # `url_expires_at`; esas URLs caducan y no se almacenan.
     artifacts: list[dict[str, Any]]
     finish_design: FinishDesign
+    furniture_design: FurnitureDesign
     # Último fallo de publicación (`publication_status = FAILED`); `None` si no lo hay.
     publication_error: JobError | None = None
 
