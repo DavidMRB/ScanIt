@@ -22,3 +22,6 @@ r2.env
 
 #Carpeta de imagenes de los resultados de los escaneos de la aplicación
 /Resultados_Escaneos
+
+# Notas locales del proyecto
+/SIGUIENTE-PASO.md
