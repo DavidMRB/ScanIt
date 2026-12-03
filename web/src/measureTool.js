@@ -12,7 +12,7 @@ const SNAP_PIXELS = 18;
  *
  * La distancia se calcula en las unidades del modelo y se presenta con su estado métrico:
  * con `unit = arbitrary_unit` es "u.a." y nunca se expresa como metros. No se guarda nada ni
- * se registra `M_real` (el contrato de la API no tiene ese paso desde el visor).
+ * se registra `M_real` (la referencia se asocia a una cota del escaneo).
  */
 export class PointMeasureTool {
   /**

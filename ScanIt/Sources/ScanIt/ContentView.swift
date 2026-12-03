@@ -29,9 +29,6 @@ struct ContentView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
-        .fullScreenCover(isPresented: $showsScanLibrary) {
-            ScanLibraryView(library: flow.library)
-        }
         .sheet(isPresented: $showsWebApproval) {
             OwnerApprovalView(configuration: nil)
         }
@@ -51,7 +48,15 @@ struct ContentView: View {
     private var currentScreen: some View {
         switch session.phase {
         case .start:
+            #if os(iOS)
+            if showsScanLibrary {
+                ScanLibraryView(library: flow.library) { showsScanLibrary = false }
+            } else {
+                startScreen
+            }
+            #else
             startScreen
+            #endif
         case .metricReference:
             MetricReferenceView(reference: session.metricReference) {
                 if flow.captureNeedsMoreFrames { flow.reset() }

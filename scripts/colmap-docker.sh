@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Ejecuta COLMAP (con CUDA) dentro de un contenedor Docker, como si fuera un binario local.
-# El backend lo usa con SCANIT_COLMAP_BINARY (ver scripts/run-backend.sh y GUIA-EJECUCION.md):
+# Para las etapas densas (MVS), el backend usa SCANIT_COLMAP_MVS_BINARY:
 #
-#   SCANIT_COLMAP_BINARY="$PWD/scripts/colmap-docker.sh" scripts/run-backend.sh
+#   SCANIT_COLMAP_MVS_BINARY="$PWD/scripts/colmap-docker.sh" scripts/run-backend.sh
 #
 # Requisitos: Docker Desktop con la integración de WSL activada y acceso a la GPU.
 # El directorio de datos se monta en la MISMA ruta dentro del contenedor, porque el backend

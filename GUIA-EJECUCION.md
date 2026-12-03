@@ -27,7 +27,9 @@ Resumen de procesos que deben estar corriendo para trabajar:
 ## 1. Configuración de red de WSL (modo `mirrored`)
 
 **No hay que repetirla cada vez.** El modo `mirrored` queda guardado en
-`C:\Users\David\.wslconfig` y las reglas de firewall quedan creadas. Solo se hace:
+`%USERPROFILE%\.wslconfig` y las reglas de firewall quedan creadas. Para configuración
+manual, integra el ajuste de `scripts/windows/.wslconfig.example` en tu configuración
+existente. El ejemplo por sí solo no configura el firewall. Solo se hace:
 
 - la primera vez;
 - si cambias de red y la nueva está marcada como **Pública** (ver sección 5);
@@ -66,9 +68,38 @@ tipo `172.x.x.x`, sigue en modo NAT.
 
 ---
 
-## 2. Iniciar el backend
+## 2. Configurar e iniciar el backend
 
-**[WSL]**, en una terminal nueva (para que cargue `~/.bashrc` con las variables de R2):
+### Primera instalación
+
+Desde Ubuntu/WSL, con Python y COLMAP instalados:
+
+```bash
+cd ~/ScanIt
+python3 -m venv backend/.venv
+backend/.venv/bin/python -m pip install -r backend/requirements.txt
+colmap -h
+mkdir -p ~/.config/scanit
+cp -n backend/r2.env.example ~/.config/scanit/r2.env
+chmod 600 ~/.config/scanit/r2.env
+```
+
+En `~/.config/scanit/r2.env`, completa los cuatro campos `SCANIT_R2_*` con el
+bucket privado, su endpoint S3 y las credenciales de un token con acceso al bucket.
+Carga la configuración en cada terminal que inicie la API, el worker o el comando de CORS:
+
+```bash
+source ~/.config/scanit/r2.env
+```
+
+Si quieres cargarla automáticamente al abrir Bash, añade el bloque de
+`backend/scanit.bashrc.example` a tu `~/.bashrc`. La API y el worker reciben
+las variables exportadas de la terminal. Mantén las credenciales fuera del proyecto.
+El estado local de firma de xtool se prepara con la cuenta Apple de cada persona.
+
+### Arranque
+
+**[WSL]**, después de cargar la configuración de R2:
 
 ```bash
 cd ~/ScanIt
@@ -79,9 +110,8 @@ SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
   con `Ctrl+C` se detiene todo.
 - Variables opcionales: `SCANIT_PORT` (por defecto `8000`). Sin `SCANIT_HOST` escucha solo
   en `127.0.0.1` y el iPhone no podrá conectar.
-- Las credenciales de R2 se cargan desde `~/.config/scanit/r2.env` (lo hace `~/.bashrc`).
-  No están en el repositorio. Comprobar: `env | grep SCANIT_R2`. Si salen vacías, abre una
-  terminal nueva o ejecuta `source ~/.bashrc`. Sin R2 los escaneos quedan `NOT_PUBLISHED`.
+- Con los cuatro campos de R2 vacíos se puede procesar localmente y los escaneos
+  quedan `NOT_PUBLISHED`. Una configuración parcial de R2 impide iniciar el backend.
 - Si falta el permiso de ejecución: `chmod +x scripts/run-backend.sh`.
 
 ### Modos del modelo (estructura / detalle / ambos)
@@ -121,6 +151,27 @@ cd ~/ScanIt
 SCANIT_COLMAP_MVS_BINARY="$PWD/scripts/colmap-docker.sh" SCANIT_HOST=0.0.0.0 scripts/run-backend.sh
 ```
 
+Lanza el comando desde la raíz del repositorio. `SCANIT_COLMAP_MVS_BINARY` indica al
+worker que ejecute en Docker la corrección de imágenes, PatchMatch y la fusión. El script
+inicia un contenedor con GPU y monta el directorio de datos en la misma ruta absoluta
+para que el worker y COLMAP puedan usar los mismos archivos. El SfM sigue usando COLMAP
+local. Si tienes un ejecutable local compatible con CUDA, puedes usarlo para MVS sin Docker.
+Para Estructura, el flujo por defecto usa SfM y omite MVS.
+
+Antes del primer escaneo denso, comprueba desde WSL que Docker y la GPU estén disponibles:
+
+```bash
+docker info
+nvidia-smi
+docker pull colmap/colmap:latest
+scripts/colmap-docker.sh -h
+```
+
+La ayuda de COLMAP debe identificar una compilación con CUDA. Si cambias
+`SCANIT_DATA_DIR` (por defecto `backend/data`), usa una ruta absoluta donde tu
+usuario pueda escribir. Si necesitas otra imagen de COLMAP compatible, indica su
+etiqueta en `SCANIT_COLMAP_IMAGE` y descárgala antes de arrancar.
+
 El MVS tarda unos **40 minutos** con ~100 imágenes (GPU al 100 %, ~86 °C): no uses la GPU para otra cosa
 mientras tanto. Primera vez: `docker pull colmap/colmap:latest` (9 GB). No pongas `SCANIT_MVS_ENABLED=false`
 a la vez.
@@ -142,11 +193,13 @@ Para que el visor consulte el bucket. **[WSL]**:
 ```bash
 cd ~/ScanIt/backend
 source .venv/bin/activate
+source ~/.config/scanit/r2.env
 python -m scanit.publication cors
 ```
 
-`SCANIT_VIEWER_ORIGINS` ya incluye `http://127.0.0.1:5173` y `scanit-viewer://app`
-(definido en `~/.config/scanit/r2.env`).
+La plantilla incluye `http://127.0.0.1:5173` y `scanit-viewer://app`. Si cambia
+el origen del visor, actualiza `SCANIT_VIEWER_ORIGINS`, reinicia el backend y
+vuelve a aplicar CORS al bucket privado.
 
 ---
 
@@ -156,11 +209,14 @@ python -m scanit.publication cors
 
 ```bash
 cd ~/ScanIt/web
+cp -n vite.env.example .env.local
+npm ci
 npm run dev
 ```
 
-Abre `http://127.0.0.1:5173` en el navegador de Windows. `web/.env.local` apunta al
-backend en `http://127.0.0.1:8000`, así que el backend debe estar corriendo en el mismo PC.
+Abre `http://127.0.0.1:5173` en el navegador del PC. En `web/.env.local`,
+`VITE_SCANIT_API_BASE_URL` apunta al backend en `http://127.0.0.1:8000` por defecto.
+Es una URL pública para el cliente. Las credenciales de R2 se configuran en el backend.
 
 Otros comandos del front:
 
@@ -255,7 +311,7 @@ Consejo: reserva la IP del PC en el router (reserva DHCP) para que no cambie.
 ## 6. Orden recomendado para una sesión de escaneo
 
 1. [PC] Conecta el PC a la red; comprueba que está en **Privada**.
-2. [WSL] Terminal nueva → `SCANIT_HOST=0.0.0.0 scripts/run-backend.sh`.
+2. [WSL] Carga `~/.config/scanit/r2.env` y arranca el backend desde la raíz. Usa el comando básico para Estructura o el comando con MVS y CUDA para Detalle/Ambos.
 3. [WSL] (opcional) otra terminal → `cd web && npm run dev`.
 4. [iPhone] Conecta el Wi‑Fi a la misma red. En Safari abre `http://<IP>:8000/docs`.
 5. [iPhone] App → "Servidor (backend)" → **Probar conexión**.
@@ -299,7 +355,8 @@ conocido, no relacionado con el código).
 | "Probar conexión" falla pero Safari sí carga | Permiso de red local de iOS | Ajustes → ScanIt → Red local |
 | "responde, pero no es el backend de ScanIt" | IP o puerto equivocado | Revisar la IP con `ipconfig` y el puerto `8000` |
 | Job falla con `COLMAP_BANNER_UNRECOGNIZED` y `permission denied ... docker.sock` | La terminal donde corre el backend se abrió antes de que tu usuario entrara en el grupo `docker` | Cierra esa terminal y abre una nueva (comprueba con `id` que aparece `docker`) |
-| Escaneos `NOT_PUBLISHED` | Variables R2 sin cargar | Terminal WSL nueva; `env | grep SCANIT_R2` |
+| Escaneos `NOT_PUBLISHED` | Variables R2 sin cargar | Carga `~/.config/scanit/r2.env` y reinicia la API y el worker |
+| `MVS_CUDA_UNAVAILABLE` | El ejecutable de MVS carece de CUDA | Configura el script Docker o un ejecutable compatible. Estructura puede generarse sin MVS |
 | La IP en la app dejó de funcionar | Cambió la IP del PC o de red | Secc. 5 |
 
 ---
@@ -313,3 +370,14 @@ conocido, no relacionado con el código).
 - La instalación del `.ipa` en el dispositivo depende de tu entorno de firma.
 - Los umbrales de la etapa de referencia (`minReferenceFrames = 12`,
   `maxReferenceFrames = 40`) son provisionales.
+
+### Verificación de las plantillas de entorno
+
+- `bash -n` sobre los ejemplos de Bash y los scripts de backend y COLMAP:
+  se espera que pasen la comprobación de sintaxis.
+- `git check-ignore backend/r2.env web/.env.local`: ambos archivos locales
+  quedan ignorados. Las plantillas se pueden añadir a Git.
+- En el equipo donde se instale el proyecto, comprueba la API con `/health` y
+  confirma que `scripts/colmap-docker.sh -h` muestra una compilación con CUDA.
+  Queda pendiente ejecutar un escaneo completo, comprobar el visor en un iPhone
+  físico y verificar la publicación en un bucket R2 configurado para ese equipo.

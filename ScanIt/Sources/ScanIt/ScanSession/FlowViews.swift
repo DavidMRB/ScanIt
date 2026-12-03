@@ -212,7 +212,9 @@ struct ResultView: View {
             ScanDeletionSheet(action: action, library: flow.library)
         }
         .fullScreenCover(item: $viewerConfiguration) { configuration in
-            ViewerScreen(configuration: configuration, onThumbnail: thumbnailHandler) {
+            // La ficha ya puede usar la foto de captura. Evita una segunda
+            // renderización mientras se abre el resultado por primera vez.
+            ViewerScreen(configuration: configuration) {
                 viewerConfiguration = nil
             }
         }
@@ -265,17 +267,6 @@ struct ResultView: View {
     }
 
     #if os(iOS)
-    private var thumbnailHandler: ((Data) -> Void)? {
-        guard let id = flow.savedScanID, !flow.library.hasModelThumbnail(for: id) else { return nil }
-        return { data in
-            do {
-                try flow.library.storeThumbnail(data, for: id, kind: .model)
-            } catch {
-                viewerError = "No se pudo guardar la miniatura del modelo."
-            }
-        }
-    }
-
     private func openViewer() {
         viewerError = nil
         guard let scanID = flow.scanID, let serverURL = flow.scanServerURL else { return }

@@ -62,7 +62,24 @@ export class ViewerApp {
       onExport: (scanId) => this._exportModel(scanId),
     });
     // Navegación y mediciones (Task 015): solo si el visor las soporta (el ModelViewer real sí).
-    this.navigation = typeof this.viewer.setMode === 'function' ? new NavigationPanel({ root, stage: this.stage, viewer: this.viewer }) : null;
+    this.navigation = typeof this.viewer.setMode === 'function' ? new NavigationPanel({
+      root, stage: this.stage, viewer: this.viewer,
+      registerReference: config.embedded ? null : async (measurementId, meters) => {
+        const scanId = this.session.models.scanId;
+        const signal = this._abort.signal;
+        const token = this.editAccess.credential();
+        const response = await this.fetchImpl(`${config.apiBaseUrl}/scans/${scanId}/measurements/reference`, {
+          method: 'POST', signal, credentials: 'omit', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ measurement_id: measurementId, m_real: meters }),
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || !Array.isArray(data?.measurements)) {
+          throw new ViewerError(data?.error_code, data?.message ?? 'No se pudo guardar o confirmar la medida real.');
+        }
+        return data;
+      },
+    }) : null;
     // Hoja imprimible ArUco: solo en el navegador (en la app iOS se pide desde la pantalla nativa).
     const sheetSection = /** @type {HTMLElement} */ (root.querySelector('[data-role="aruco-sheet"]'));
     this.calibrationSheet = config.embedded !== true && config.apiBaseUrl
@@ -74,11 +91,16 @@ export class ViewerApp {
     root.classList.toggle('embedded', embedded);
     root.innerHTML = `
       <header class="topbar">
+        <button type="button" class="mobile-menu-toggle" data-role="mobile-menu-toggle" aria-label="Abrir menú del visor"
+          aria-haspopup="dialog" aria-controls="mobile-viewer-menu" aria-expanded="false" hidden>
+          <span aria-hidden="true"></span>
+        </button>
         <h1>ScanIt · Visor 3D</h1>
         <form data-role="scan-form" autocomplete="off">
           <label>Escaneo <input data-role="scan-input" name="scan" maxlength="64" spellcheck="false" placeholder="scan-xxxxxxxxxxxx"></label>
           <button type="submit">Cargar</button>
         </form>
+        <button type="button" data-role="mobile-viewer-close" hidden>Cerrar visor</button>
         <div data-role="status" role="status" aria-live="polite"></div>
       </header>
       <main class="layout">
@@ -150,7 +172,7 @@ export class ViewerApp {
               </div>
             </details>
             <form class="eye-height" data-role="eye-height-form" autocomplete="off" hidden>
-              <label>Altura de ojos (cm) <input data-role="eye-height" inputmode="decimal" aria-describedby="eye-height-status"></label>
+              <label>Estatura de la persona (cm) <input data-role="eye-height" inputmode="decimal" aria-describedby="eye-height-status"></label>
               <button type="submit" data-role="eye-height-apply">Aplicar</button>
               <small id="eye-height-status" data-role="eye-height-status" role="status"></small>
             </form>
@@ -164,8 +186,8 @@ export class ViewerApp {
           </div>
         </section>
         <aside class="info" aria-label="Información del modelo" data-role="sheet">
-          <button type="button" class="sheet-toggle" data-role="sheet-toggle" aria-expanded="false">Información del modelo</button>
-          <div class="sheet-body">
+          <button type="button" class="sheet-toggle" data-role="sheet-toggle" aria-expanded="false" aria-controls="model-sheet-body">Información del modelo</button>
+          <div class="sheet-body" id="model-sheet-body">
             <dl data-role="info"></dl>
             <ul data-role="notes"></ul>
             <section class="measurements" data-role="measurements" hidden>
@@ -186,7 +208,15 @@ export class ViewerApp {
             </section>
           </div>
         </aside>
-      </main>`;
+      </main>
+      ${embedded ? `<dialog id="mobile-viewer-menu" class="mobile-viewer-menu" aria-labelledby="mobile-menu-title">
+        <div class="mobile-menu-header">
+          <h2 id="mobile-menu-title">Opciones del visor</h2>
+          <button type="button" data-role="mobile-menu-close" autofocus>Cerrar menú</button>
+        </div>
+        <button type="button" data-role="mobile-menu-info">Información del modelo</button>
+        <button type="button" data-role="mobile-menu-authorize" hidden>Autorizar web</button>
+      </dialog>` : ''}`;
     const q = (role) => /** @type {HTMLElement} */ (root.querySelector(`[data-role="${role}"]`));
     this.statusEl = q('status');
     this.stage = q('stage');
@@ -217,11 +247,45 @@ export class ViewerApp {
     const sheet = q('sheet');
     const toggle = q('sheet-toggle');
     // En pantallas pequeñas el panel es una hoja plegable; `aria-expanded` refleja su estado.
-    toggle.addEventListener('click', () => {
-      const open = sheet.dataset.open !== 'true';
+    const setSheetOpen = (open) => {
       sheet.dataset.open = String(open);
       toggle.setAttribute('aria-expanded', String(open));
-    });
+      if (embedded) this.navigation?.setMovementControlsBlocked(open);
+    };
+    toggle.addEventListener('click', () => setSheetOpen(sheet.dataset.open !== 'true'));
+    if (embedded) {
+      const menu = root.querySelector('.mobile-viewer-menu');
+      const menuToggle = q('mobile-menu-toggle');
+      menu.append(root.querySelector('.toolbar'));
+      menuToggle.hidden = false;
+      menuToggle.addEventListener('click', () => {
+        setSheetOpen(false);
+        menu.showModal();
+        menuToggle.setAttribute('aria-expanded', 'true');
+        this.navigation?.setMovementControlsBlocked(true);
+      });
+      menu.addEventListener('close', () => {
+        menuToggle.setAttribute('aria-expanded', 'false');
+        this.navigation?.setMovementControlsBlocked(sheet.dataset.open === 'true');
+      });
+      q('mobile-menu-close').addEventListener('click', () => menu.close());
+      q('mobile-menu-info').addEventListener('click', () => {
+        setSheetOpen(true);
+        menu.close();
+        toggle.focus();
+      });
+      const closeViewer = q('mobile-viewer-close');
+      closeViewer.hidden = !this.config.closeNativeViewer;
+      closeViewer.addEventListener('click', () => this.config.closeNativeViewer?.());
+      this.mobileAuthorize = q('mobile-menu-authorize');
+      this.mobileAuthorize.addEventListener('click', () => {
+        menu.close();
+        this.config.authorizeNativeViewer?.();
+      });
+      for (const role of ['mode-inspect', 'mode-walk', 'mode-measure', 'plan', 'frame', 'reload']) {
+        q(role).addEventListener('click', () => { if (menu.open) menu.close(); });
+      }
+    }
     this.reloadButton.addEventListener('click', () => this.load(this.input.value.trim()));
     this._setState('idle', 'Indica el identificador de un escaneo publicado.');
   }
@@ -230,6 +294,7 @@ export class ViewerApp {
   _setState(state, text) {
     if (!STATES.includes(state)) throw new Error(`Estado desconocido: ${state}`);
     this.state = state;
+    if (this.mobileAuthorize) this.mobileAuthorize.hidden = state !== 'loaded' || !this.config.authorizeNativeViewer;
     this.statusEl.dataset.state = state;
     this.statusEl.textContent = text;
     this.statusEl.setAttribute('role', state === 'error' ? 'alert' : 'status');
@@ -354,7 +419,10 @@ export class ViewerApp {
       this.planButton.hidden = !this.viewer.setPlanGeometry?.(result?.spatial_result);
       const finishes = this.viewer.configureSurfaceFinishes?.(result?.spatial_result);
       this.furniture.load(result?.spatial_result, this.session.models?.furnitureDesign);
-      if ((finishes && this.session.models?.finishDesign) || this.furniture.available) this.editAccess.load(scanId, options.signal);
+      const canRegisterReference = !this.config.embedded && this.navigation?.measurements.length > 0;
+      if ((finishes && this.session.models?.finishDesign) || this.furniture.available || canRegisterReference) {
+        this.editAccess.load(scanId, options.signal);
+      }
       this.finishes.load(finishes, scanId, this.config.loadFinishes?.(scanId), this.session.models?.finishDesign);
       this.finishes.setLayer(this.viewer.layerView);
       for (const [label, value] of rows) this._row(label, value);

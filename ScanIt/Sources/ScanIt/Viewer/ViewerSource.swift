@@ -78,6 +78,8 @@ enum ViewerLoadState: String, Sendable {
 /// Mensajes que el visor web envía al código nativo (`web/src/bridge.js`).
 enum ViewerBridgeMessage: Equatable, Sendable {
     case ready
+    case closeViewer
+    case authorizeViewer
     case state(ViewerLoadState, message: String)
     case thumbnail(Data)
     case finishes(Data)
@@ -88,6 +90,10 @@ enum ViewerBridgeMessage: Equatable, Sendable {
         switch type {
         case "ready":
             return .ready
+        case "closeViewer":
+            return .closeViewer
+        case "authorizeViewer":
+            return .authorizeViewer
         case "state":
             guard let raw = dictionary["state"] as? String, let state = ViewerLoadState(rawValue: raw) else { return nil }
             return .state(state, message: (dictionary["message"] as? String) ?? "")

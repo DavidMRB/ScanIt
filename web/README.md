@@ -71,7 +71,9 @@ limitado al suelo detectado) y **Medir** (toca dos puntos; se imanta a las esqui
 mediciones del `result.json` se dibujan sobre el modelo y se listan con su valor, su estado métrico
 (`Escala por referencia` / `Escala aproximada` / `Sin escala`), su error frente a `M_real` y sus advertencias.
 Sin escala los valores van en `u.a.`, nunca en metros. Detalle en `docs/tasks/015-navigation-3d.md`.
-No registra `M_real` (requeriría `POST` y ampliar el CORS, hoy solo `GET`).
+En el navegador, abre **Mediciones**, elige una cota y usa **Registrar medida real**.
+Introduce la distancia física en metros y guarda con una sesión de edición autorizada.
+El backend calcula y devuelve el error.
 
 ## Modo embebido (app iOS, Task 014)
 
@@ -91,7 +93,7 @@ La política de contenido que aplica la app está en `native/csp.txt`. El origen
   local de desarrollo y nunca a Internet (MVP-SCOPE §6), de modo que hoy el visor
   funciona en esa red. Cómo servirlo desde fuera queda por decidir; no se resuelve
   en esta task.
-- Sin registro de `M_real` desde el visor ni edición del modelo.
+- El registro de medidas reales se asocia a cotas calculadas del escaneo.
 - Las URLs prefirmadas duran 900 s por defecto (`SCANIT_PRESIGNED_URL_TTL_SECONDS`);
   el visor las renueva al descargar, no mientras el modelo ya está cargado.
 - El visor carga el GLB completo en memoria; no hay carga progresiva.

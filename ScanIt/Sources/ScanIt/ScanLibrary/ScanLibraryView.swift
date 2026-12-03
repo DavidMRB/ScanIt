@@ -4,8 +4,8 @@ import UIKit
 
 struct ScanLibraryView: View {
     let library: ScanLibrary
+    let onClose: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var editingScan: SavedScan?
     @State private var deletionAction: ScanDeletionAction?
@@ -15,33 +15,36 @@ struct ScanLibraryView: View {
     @State private var refreshing = false
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                ScanItHeader(subtitle: "Mis escaneos")
-                ScreenTitle(title: "Mis escaneos")
-                if let message = library.loadError {
-                    Text(message).foregroundStyle(Theme.danger)
-                } else if library.scans.isEmpty {
-                    Text("Los escaneos que envíes desde este iPhone aparecerán aquí.")
-                        .foregroundStyle(Theme.muted)
-                        .scanItCard()
+        VStack(spacing: 0) {
+            ScanItHeader(subtitle: "Mis escaneos", onBack: onClose)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ScreenTitle(title: "Mis escaneos")
+                    if let message = library.loadError {
+                        Text(message).foregroundStyle(Theme.danger)
+                    } else if library.scans.isEmpty {
+                        Text("Los escaneos que envíes desde este iPhone aparecerán aquí.")
+                            .foregroundStyle(Theme.muted)
+                            .scanItCard()
+                    }
+                    if let refreshMessage {
+                        Text(refreshMessage).font(Theme.serif(.footnote)).foregroundStyle(Theme.muted)
+                    }
+                    ForEach(library.scans) { scan in
+                        card(scan)
+                    }
                 }
-                if let refreshMessage {
-                    Text(refreshMessage).font(Theme.serif(.footnote)).foregroundStyle(Theme.muted)
-                }
-                ForEach(library.scans) { scan in
-                    card(scan)
-                }
+                .padding()
             }
-            .padding()
+            .refreshable { await refresh() }
         }
         .scanItScreen()
-        .environment(\.scanItBack, { dismiss() })
         .preferredColorScheme(.light)
         .task(id: scenePhase) {
             if scenePhase == .active { await refresh() }
         }
-        .refreshable { await refresh() }
         .sheet(item: $editingScan) { scan in
             ScanNameEditor(scan: scan, library: library)
         }

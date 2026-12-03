@@ -19,6 +19,8 @@ export function createNativeBridge(win) {
   return {
     available: Boolean(handler),
     ready: () => post({ type: 'ready' }),
+    closeViewer: () => post({ type: 'closeViewer' }),
+    authorizeViewer: () => post({ type: 'authorizeViewer' }),
     /** @param {'idle'|'loading'|'loaded'|'error'} state @param {string} message */
     state: (state, message) => post({ type: 'state', state, message }),
     /** @param {string} jpeg */

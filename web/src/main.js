@@ -16,6 +16,10 @@ try {
 
 // Dentro del WKWebView de la app iOS, los cambios de estado se comunican al código nativo.
 const bridge = createNativeBridge(window);
+if (config.embedded && bridge.available) {
+  config.closeNativeViewer = bridge.closeViewer;
+  config.authorizeNativeViewer = bridge.authorizeViewer;
+}
 const preferences = config.embedded ? {
   load: () => normalizeFinishes(window.__SCANIT_CONFIG__?.finishPreferences),
   save: (_, surfaces) => bridge.finishes(normalizeFinishes(surfaces)),

@@ -13,6 +13,7 @@ DerivedData/
 # Credenciales y secretos (nunca en el repositorio): claves de R2 solo por variables de entorno
 .env
 .env.*
+r2.env
 *.pem
 
 # Visor web empaquetado en la app iOS: lo genera scripts/build-viewer.sh

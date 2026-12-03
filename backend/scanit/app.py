@@ -394,6 +394,19 @@ def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, re
     return reference
 
 
+@router.post("/scans/{scan_id}/measurements/reference", response_model=MeasurementsResponse, status_code=201,
+             dependencies=[Depends(require_edit_permission)])
+def save_viewer_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, request: Request,
+                                      background: BackgroundTasks) -> MeasurementsResponse:
+    """El visor registra una referencia física para una cota ya calculada."""
+    store = _store(request)
+    scan = _scan_or_404(store, scan_id)
+    if not any(m["measurement_id"] == body.measurement_id for m in store.list_measurements(scan_id)):
+        raise not_found("MEASUREMENT_NOT_FOUND", "No existe esa medición en el escaneo.")
+    add_measurement_reference(scan_id, body, request, background)
+    return _measurements_response(store, scan)
+
+
 @router.delete("/scans/{scan_id}/publication")
 def remove_publication(scan_id: str, proof: PublicationDeleteProof, request: Request) -> dict[str, PublicationStatus]:
     store, settings = _store(request), _settings(request)
@@ -524,7 +537,7 @@ def save_furniture(scan_id: str, body: FurnitureDesignUpdate, request: Request) 
 
 
 class ViewerCORS:
-    """Los orígenes del visor pueden editar acabados, además de consultar modelos."""
+    """Limita las escrituras del visor a las rutas de edición habilitadas."""
 
     def __init__(self, app, *, origins, max_age):
         options = {"allow_origins": list(origins), "allow_credentials": False, "max_age": max_age}
@@ -538,7 +551,7 @@ class ViewerCORS:
             path = scope["path"]
             if re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/(finishes|furniture)", path):
                 middleware = self.finish
-            elif re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/edit-sessions(/[0-9a-f]{32})?", path):
+            elif re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/(edit-sessions(/[0-9a-f]{32})?|measurements/reference)", path):
                 middleware = self.edit
         await middleware(scope, receive, send)
 

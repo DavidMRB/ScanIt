@@ -1,0 +1,4 @@
+# Integrar esta opción en %USERPROFILE%\.wslconfig si se configura WSL manualmente.
+# El script expose-backend-lan.ps1 ya configura esta opción y el firewall.
+[wsl2]
+networkingMode=mirrored

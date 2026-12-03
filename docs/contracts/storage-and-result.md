@@ -129,6 +129,6 @@ El visor usa del `result.json` ya descargado con la URL prefirmada: `spatial_res
 `spatial_result.surfaces` (el suelo, `kind = "floor"`, limita el recorrido),
 `spatial_result.measurement_points` (esquinas a las que se imanta la medición) y `measurements`
 (`value`, `unit`, `metric_status`, `points`, `m_real`, `absolute_error_m`, `relative_error_percent`,
-`error_status`, `warnings`). No añade campos ni llamadas al contrato: `GET /models` sigue siendo el único
-punto de entrada y `result.json` el único origen de los datos. El visor no recalcula el error de las
-mediciones del backend.
+`error_status`, `warnings`). `GET /models` proporciona los enlaces a los artefactos.
+Si se registra una medida real desde el visor web, `POST /scans/{scan_id}/measurements/reference`
+devuelve el error actualizado. El backend recalcula y publica `result.json`.

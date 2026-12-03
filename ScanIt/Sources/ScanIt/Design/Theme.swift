@@ -65,6 +65,7 @@ extension EnvironmentValues {
 
 struct ScanItHeader: View {
     let subtitle: String
+    var onBack: (() -> Void)? = nil
     @Environment(\.scanItBack) private var back
 
     var body: some View {
@@ -83,14 +84,16 @@ struct ScanItHeader: View {
                     .foregroundStyle(Theme.primary)
             }
             Spacer()
-            if let back {
-                Button(action: back) {
+            if let action = onBack ?? back {
+                Button(action: action) {
                     Label("Atrás", systemImage: "chevron.left")
                         .font(Theme.serif(.subheadline, weight: .semibold))
                         .foregroundStyle(Theme.primary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                        .frame(minHeight: onBack == nil ? nil : 44)
                         .background(Theme.chip, in: Capsule())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

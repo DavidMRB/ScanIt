@@ -5,6 +5,7 @@ import { ViewerError } from './errors.js';
 
 const USER_MEASUREMENT_ID = 'user-measurement';
 const CENTIMETERS_PER_METER = 100;
+const EYE_BELOW_STATURE_CM = 15;
 const heightFormat = new Intl.NumberFormat('es', { useGrouping: false, maximumFractionDigits: 8 });
 
 /**
@@ -15,12 +16,13 @@ const heightFormat = new Intl.NumberFormat('es', { useGrouping: false, maximumFr
  */
 export class NavigationPanel {
   /**
-   * @param {{ root: HTMLElement, stage: HTMLElement, viewer: any }} options
+   * @param {{ root: HTMLElement, stage: HTMLElement, viewer: any, registerReference?: ((id: string, meters: number) => Promise<any>) | null }} options
    */
-  constructor({ root, stage, viewer }) {
+  constructor({ root, stage, viewer, registerReference = null }) {
     this.root = root;
     this.stage = stage;
     this.viewer = viewer;
+    this.registerReference = registerReference;
     this.mode = 'inspect';
     this.measurements = [];
     this.result = null;
@@ -30,6 +32,7 @@ export class NavigationPanel {
     const q = (role) => /** @type {HTMLElement} */ (root.querySelector(`[data-role="${role}"]`));
     this.buttons = { inspect: q('mode-inspect'), walk: q('mode-walk'), measure: q('mode-measure') };
     this.joystick = q('joystick');
+    this.movementControlsBlocked = false;
     this.knob = this.joystick.querySelector('.knob');
     this.measureBar = q('measure-bar');
     this.measureResult = q('measure-result');
@@ -152,12 +155,11 @@ export class NavigationPanel {
       value.textContent = text.value;
       li.append(head, value);
 
-      if (text.error) {
-        const error = document.createElement('div');
-        error.className = 'measurement-error';
-        error.textContent = text.error;
-        li.append(error);
-      }
+      const error = document.createElement('div');
+      error.className = 'measurement-error';
+      error.textContent = text.error ?? '';
+      error.hidden = !text.error;
+      li.append(error);
       for (const warning of m.warnings) {
         const note = document.createElement('div');
         note.className = 'measurement-warning';
@@ -172,8 +174,67 @@ export class NavigationPanel {
         show.addEventListener('click', () => this.focus(m.id));
         li.append(show);
       }
+      if (this.registerReference) li.append(this._referenceEditor(m, error));
       this.listEl.append(li);
     }
+  }
+
+  _referenceEditor(measurement, error) {
+    const editor = document.createElement('details');
+    editor.className = 'measurement-reference';
+    const summary = document.createElement('summary');
+    summary.textContent = measurement.mReal === null ? 'Registrar medida real' : 'Cambiar medida real';
+    const form = document.createElement('form');
+    form.autocomplete = 'off';
+    const label = document.createElement('label');
+    label.textContent = 'Medida real (m)';
+    const input = document.createElement('input');
+    input.inputMode = 'decimal';
+    input.required = true;
+    if (measurement.mReal !== null) input.value = heightFormat.format(measurement.mReal);
+    label.append(input);
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.textContent = 'Guardar';
+    const status = document.createElement('output');
+    status.setAttribute('role', 'status');
+    form.append(label, save, status);
+    editor.append(summary, form);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const raw = input.value.trim();
+      const meters = /^\d+(?:[.,]\d+)?$/.test(raw) ? Number(raw.replace(',', '.')) : NaN;
+      if (!Number.isFinite(meters) || meters <= 0 || meters > 1000) {
+        status.textContent = 'Introduce una medida en metros mayor que 0 y de hasta 1000 m.';
+        return;
+      }
+      save.disabled = input.disabled = true;
+      status.textContent = 'Guardando medida…';
+      try {
+        const result = await this.registerReference(measurement.id, meters);
+        if (!editor.isConnected) return;
+        const updated = normalizeMeasurements(result).find((m) => m.id === measurement.id);
+        if (!updated || updated.mReal === null) {
+          throw new ViewerError('REFERENCE_NOT_CONFIRMED', 'El backend no confirmó la medida real.');
+        }
+        measurement.mReal = updated.mReal;
+        measurement.absoluteErrorM = updated.absoluteErrorM;
+        measurement.relativeErrorPercent = updated.relativeErrorPercent;
+        measurement.errorStatus = updated.errorStatus;
+        error.textContent = describeMeasurement(measurement).error ?? '';
+        error.hidden = !error.textContent;
+        summary.textContent = 'Cambiar medida real';
+        status.textContent = 'Medida real guardada.';
+      } catch (cause) {
+        if (editor.isConnected) {
+          status.textContent = cause instanceof ViewerError ? cause.message : 'No se pudo conectar con el backend.';
+        }
+      } finally {
+        save.disabled = input.disabled = false;
+      }
+    });
+    return editor;
   }
 
   /** Resalta una medición y centra la vista de inspección en ella. */
@@ -220,7 +281,7 @@ export class NavigationPanel {
     this.mode = mode;
     for (const [name, button] of Object.entries(this.buttons)) button.setAttribute('aria-pressed', String(name === mode));
     this.root.dataset.mode = mode;
-    this.joystick.hidden = mode !== 'walk';
+    this._syncMovementControls();
     this.eyeHeightForm.hidden = mode !== 'walk';
     this._syncEyeHeight();
     this.measureBar.hidden = mode !== 'measure';
@@ -229,17 +290,29 @@ export class NavigationPanel {
     if (mode !== 'measure') this.tool?.reset();
   }
 
+  setMovementControlsBlocked(blocked) {
+    this.movementControlsBlocked = blocked;
+    this._syncMovementControls();
+  }
+
+  _syncMovementControls() {
+    this.joystick.hidden = this.mode !== 'walk' || this.movementControlsBlocked;
+    if (this.joystick.hidden) this._stopJoystick();
+  }
+
   _syncEyeHeight() {
     const meters = this.result ? this.viewer.walkEyeHeightMeters : null;
     const available = Number.isFinite(meters);
     this.eyeHeightInput.disabled = this.eyeHeightApply.disabled = !available;
-    this.eyeHeightInput.value = available ? heightFormat.format(meters * CENTIMETERS_PER_METER) : '';
+    this.eyeHeightInput.value = available
+      ? heightFormat.format(meters * CENTIMETERS_PER_METER + EYE_BELOW_STATURE_CM) : '';
     this.eyeHeightInput.removeAttribute('aria-invalid');
     if (!available) {
       this.eyeHeightStatus.textContent = 'Requiere escala métrica y un suelo reconstruido.';
       return;
     }
     const notes = [];
+    notes.push('La cámara queda 15 cm por debajo de la estatura.');
     if (this.result.metric_status === 'approximate') notes.push('Escala aproximada');
     if (this.result.spatial_result.surfaces.find((surface) => surface.kind === 'floor')?.inferred) notes.push('Suelo inferido');
     this.eyeHeightStatus.textContent = notes.join(' · ');
@@ -250,7 +323,11 @@ export class NavigationPanel {
     const input = this.eyeHeightInput.value.trim();
     const centimeters = /^\d+(?:[.,]\d+)?$/.test(input) ? Number(input.replace(',', '.')) : NaN;
     try {
-      this.viewer.setWalkEyeHeightMeters(centimeters / CENTIMETERS_PER_METER);
+      const cameraHeightCm = centimeters - EYE_BELOW_STATURE_CM;
+      if (!Number.isFinite(cameraHeightCm) || cameraHeightCm <= 0) {
+        throw new ViewerError('INVALID_PERSON_HEIGHT', 'La estatura debe ser mayor de 15 cm.');
+      }
+      this.viewer.setWalkEyeHeightMeters(cameraHeightCm / CENTIMETERS_PER_METER);
       this._syncEyeHeight();
       this.eyeHeightInput.blur();
     } catch (error) {
@@ -278,13 +355,19 @@ export class NavigationPanel {
       this.knob.style.transform = `translate(${dx}px, ${dy}px)`;
       this.viewer.walk?.setAxis(-dy / r, dx / r);
     };
-    const end = (event) => {
-      if (active !== event.pointerId) return;
+    this._stopJoystick = () => {
+      if (active === null) return;
+      const pointerId = active;
       active = null;
       this.knob.style.transform = '';
       this.viewer.walk?.setAxis(0, 0);
+      if (this.joystick.hasPointerCapture?.(pointerId)) this.joystick.releasePointerCapture(pointerId);
+    };
+    const end = (event) => {
+      if (active === event.pointerId) this._stopJoystick();
     };
     this.joystick.addEventListener('pointerdown', (event) => {
+      if (this.joystick.hidden || active !== null) return;
       active = event.pointerId;
       this.joystick.setPointerCapture?.(event.pointerId);
       move(event);
@@ -293,6 +376,7 @@ export class NavigationPanel {
     this.joystick.addEventListener('pointermove', move);
     this.joystick.addEventListener('pointerup', end);
     this.joystick.addEventListener('pointercancel', end);
+    this.joystick.addEventListener('lostpointercapture', end);
   }
 
   dispose() {

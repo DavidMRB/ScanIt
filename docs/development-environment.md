@@ -20,6 +20,14 @@ colmap -h
 Las credenciales de Cloudflare R2 se suministran mediante variables de entorno
 (`SCANIT_R2_*`), nunca en un archivo del repositorio.
 
+Para preparar otra máquina, sigue [GUIA-EJECUCION.md](../GUIA-EJECUCION.md).
+Copia [r2.env.example](../backend/r2.env.example) a `~/.config/scanit/r2.env`
+y cárgalo con `source` en Bash. El ejemplo de Vite se copia de
+[web/vite.env.example](../web/vite.env.example) a `web/.env.local`. Ese
+archivo solo contiene la URL del backend. Los ejemplos de carga automática
+y de red de WSL están en `backend/scanit.bashrc.example` y
+`scripts/windows/.wslconfig.example`.
+
 ## Estado verificado
 
 Verificado en WSL2 Ubuntu 26.04:

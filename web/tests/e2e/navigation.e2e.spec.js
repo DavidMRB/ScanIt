@@ -182,14 +182,22 @@ test.describe('móvil embebido (WKWebView)', () => {
 
   test('recorrido táctil: el joystick virtual mueve la cámara', async ({ page }) => {
     await embedded(page);
+    await page.getByRole('button', { name: 'Abrir menú del visor' }).tap();
     await page.getByRole('button', { name: 'Recorrido' }).tap();
     const joystick = page.locator('[data-role="joystick"]');
     await expect(joystick).toBeVisible();
-    const height = page.getByLabel('Altura de ojos (cm)');
-    await expect(height).toHaveValue('160');
+    const sheet = page.locator('[data-role="sheet-toggle"]');
+    await sheet.tap();
+    await expect(joystick).toBeHidden();
+    await sheet.tap();
+    await expect(joystick).toBeVisible();
+    await page.getByRole('button', { name: 'Abrir menú del visor' }).tap();
+    const height = page.getByLabel('Estatura de la persona (cm)');
+    await expect(height).toHaveValue('175');
     await height.fill('135.5');
     await page.getByRole('button', { name: 'Aplicar' }).tap();
     await expect(height).toHaveValue('135,5');
+    await page.getByRole('button', { name: 'Cerrar menú' }).tap();
     await page.waitForTimeout(300);
     const start = await stageShot(page);
     const box = await joystick.boundingBox();
@@ -210,6 +218,7 @@ test.describe('móvil embebido (WKWebView)', () => {
 
   test('medir con toques: dos toques dan la distancia y la medición aparece con su estado', async ({ page }) => {
     await embedded(page);
+    await page.getByRole('button', { name: 'Abrir menú del visor' }).tap();
     await page.getByRole('button', { name: 'Medir' }).tap();
     await page.touchscreen.tap(120, 420);
     await page.touchscreen.tap(300, 430);

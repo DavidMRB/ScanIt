@@ -124,9 +124,15 @@ struct OwnerApprovalView: View {
                 }
                 if !message.isEmpty { Text(message) }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .foregroundStyle(Theme.ink)
+            .tint(Theme.primary)
             .navigationTitle("Autorizar web")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cerrar") { dismiss() } } }
         }
+        .preferredColorScheme(.light)
+        .environment(\.colorScheme, .light)
         .sheet(isPresented: $scanning) {
             EditQRScanner { value in
                 code = value

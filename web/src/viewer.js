@@ -146,10 +146,10 @@ export class ModelViewer {
   }
 
   setWalkEyeHeightMeters(meters) {
-    if (this.walkEyeHeightMeters === null) throw new ViewerError('NO_METRIC_FLOOR', 'La altura en centímetros requiere escala métrica y un suelo reconstruido.');
+    if (this.walkEyeHeightMeters === null) throw new ViewerError('NO_METRIC_FLOOR', 'La estatura en centímetros requiere escala métrica y un suelo reconstruido.');
     const { baseY, roomHeight } = this.navigation;
     if (!Number.isFinite(meters) || meters <= 0 || meters >= roomHeight) {
-      throw new ViewerError('INVALID_EYE_HEIGHT', 'Introduce una altura en centímetros entre el piso y el techo del modelo.');
+      throw new ViewerError('INVALID_EYE_HEIGHT', 'La cámara, 15 cm por debajo de la estatura, debe quedar entre el piso y el techo del modelo.');
     }
     this.navigation.eyeHeight = meters;
     if (this.mode === 'walk') this.walk.setEyeHeight(baseY + meters);

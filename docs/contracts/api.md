@@ -13,6 +13,7 @@ Base local configurable mediante `SCANIT_API_BASE_URL`.
 | GET | `/scans/{scan_id}/jobs/{job_id}` | Consultar el job |
 | GET | `/scans/{scan_id}/measurements` | Obtener mediciones |
 | POST | `/scans/{scan_id}/measurement-references` | Registrar `m_real` |
+| POST | `/scans/{scan_id}/measurements/reference` | Registrar `m_real` en una cota existente desde el visor web autorizado |
 | PUT | `/scans/{scan_id}/finishes` | Guardar el diseño editable de un modelo de Estructura |
 | PUT | `/scans/{scan_id}/furniture` | Guardar la distribución de muebles |
 | POST | `/scans/{scan_id}/edit-sessions` | Solicitar autorización web de edición |
@@ -81,6 +82,14 @@ Identificadores: `wall-N-length`, `room-height`,
 `diagonal-corner-A-corner-B`, `distance-<punto_a>-<punto_b>`. `m_real` se asocia
 por `measurement_id`; las mediciones aproximadas y sin escala se conservan
 etiquetadas, y el error solo se calcula con unidad `m`.
+
+El visor web registra una medida real mediante
+`POST /scans/{scan_id}/measurements/reference` con `measurement_id` y
+`m_real` en metros. La ruta exige autorización de edición y devuelve
+`201` con el mismo formato que `GET /measurements`, incluido el error
+calculado. El backend regenera `result.json` en segundo plano con el flujo
+de publicación existente. CORS permite el POST en esta ruta desde los
+orígenes configurados del visor.
 
 ## Hoja imprimible de la referencia
 

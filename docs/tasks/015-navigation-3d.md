@@ -43,10 +43,8 @@ de datos, y no cambia ni el almacenamiento R2 ni el contrato de artefactos.
   el modelo.
 - **iPhone:** la app carga ese mismo visor en el `WKWebView` (Task 014), así que recibe los tres
   modos, el joystick táctil y las mediciones sin cambios en Swift. No se tocó el código nativo.
-- **De Tasks posteriores:** el registro de `M_real` desde el visor y cualquier edición. Registrar
-  `M_real` exige un `POST` al backend, y el CORS aprobado es solo `GET`; el visor muestra el error
-  de las mediciones que ya tienen `m_real` en `result.json`, pero no lo registra (ver "Decisiones").
-  La 016 es la integración extremo a extremo y la 017 la validación.
+- **Referencias físicas en web:** el visor permite registrar `M_real` en las cotas calculadas
+  de un escaneo publicado. El guardado exige autorización de edición.
 
 ## Implementación (`web/src/`)
 
@@ -93,16 +91,18 @@ de datos, y no cambia ni el almacenamiento R2 ni el contrato de artefactos.
 - **Mediciones del backend vs. del usuario.** Las mediciones del resultado vienen del backend (con su
   error); la herramienta de puntos mide en cliente y no tiene identificador, por lo que no se puede
   asociar a `M_real` (el contrato asocia `m_real` por `measurement_id`, y los puntos libres no tienen id).
-- **Registrar `M_real` desde el visor: no incluido.** Requiere `POST /measurement-references` y
-  ampliar el CORS (hoy solo `GET`, decisión aprobada). Queda pendiente de aprobación explícita.
+- **Registrar `M_real` desde web.** En Mediciones, cada cota del escaneo permite registrar
+  o cambiar su medida física en metros. Se usa la autorización de edición del iPhone
+  y se muestra el cálculo devuelto por el backend. Véase el contrato de API.
 - **Sin cambios en backend ni en Swift.** `GET /models`, `result.json`, `spatial_result` y las
   mediciones ya contienen todo lo necesario.
 
 ## Limitaciones
 
-- **Altura de ojos en el visor compartido.** En Recorrido, introducir la altura
-  en centímetros y pulsar «Aplicar». La altura se suma a la coordenada `y` del
-  suelo en `spatial_result`. Cambiarla conserva la posición horizontal y la
+- **Estatura en el visor compartido.** En Recorrido, introducir la estatura de
+  la persona en centímetros y pulsar «Aplicar». La cámara queda automáticamente
+  15 cm por debajo y esa altura se suma a la coordenada `y` del suelo en
+  `spatial_result`. Cambiarla conserva la posición horizontal y la
   mirada. Caminar, volver a Recorrido y reencuadrar conservan la altura aplicada
   durante la carga actual. El ajuste requiere escala métrica y una superficie
   de suelo. Debe quedar por encima del piso y por debajo del techo, o del límite
@@ -163,7 +163,11 @@ de datos, y no cambia ni el almacenamiento R2 ni el contrato de artefactos.
   el IPA con el visor actualizado. Queda por probar en un iPhone físico.
   Las verificaciones usaron la vista previa local, sin GPU física ni R2.
 
-### Altura de ojos
+### Estatura de la persona
+
+- El control solicita la estatura en centímetros y calcula la altura de cámara
+  como `estatura − 15 cm`. Por ejemplo, 160 cm sitúa la cámara a 145 cm sobre
+  el piso. El valor inicial muestra 175 cm cuando la cámara comienza a 160 cm.
 
 - `cd web && npm test`. Pasaron 167 pruebas. Se comprobó el cambio solo en `y`,
   la altura relativa al plano del suelo, la conservación de la mirada y la
@@ -181,6 +185,48 @@ de datos, y no cambia ni el almacenamiento R2 ni el contrato de artefactos.
 - Pendiente de validación en un iPhone físico. Esta ampliación se comprobó con
   modelos de prueba locales y una compilación de desarrollo, sin GPU física ni
   acceso a un bucket real de Cloudflare R2.
+
+### Ajuste de estatura a altura de cámara
+
+- `cd web && npm run build`: compilación de producción correcta.
+- `scripts/build-viewer.sh`: visor recompilado y sincronizado con los recursos
+  de iOS.
+- `cd ScanIt && APPIMAGE_EXTRACT_AND_RUN=1 xtool dev build --ipa`: IPA de
+  desarrollo generado correctamente.
+- La fórmula visible es `altura_de_cámara = estatura − 0.15 m`. No se ejecutaron
+  pruebas automatizadas en esta ampliación; queda validar el control en un
+  iPhone físico.
+
+### Menú lateral e información del modelo en iOS
+
+- El visor embebido abre las acciones desde un menú lateral. Los controles
+  disponibles dependen de las capas del escaneo. La barra superior permite
+  abrir el menú y cerrar el visor. La autorización web se abre desde el menú.
+- El botón «Información del modelo» queda fijo sobre el contenido desplazable.
+  Mientras el panel o el menú está abierto, el joystick se oculta y se cancela
+  cualquier movimiento iniciado con él. Vuelve al cerrar, si sigue activo
+  el modo Recorrido.
+- Al abrir el menú lateral se pliega la información del modelo. El botón
+  indica con una flecha hacia arriba o abajo si la hoja está plegada o abierta.
+  Al abrir la hoja, el área desplazable llega al borde inferior del visor.
+  El margen del indicador del sistema se aplica al final del contenido
+  desplazable. Con la hoja plegada, ese margen pertenece al botón.
+- `scripts/build-viewer.sh` debe compilar y copiar el visor al paquete de iOS.
+  `cd ScanIt && APPIMAGE_EXTRACT_AND_RUN=1 xtool dev build --ipa` debe generar
+  el IPA. En el iPhone queda probar la apertura del menú, el desplazamiento
+  del panel, la reaparición del joystick y el diálogo de autorización. La
+  compilación no requiere GPU ni acceso a R2.
+
+### Guardar una medida física desde el visor web
+
+- `scripts/build-viewer.sh`: visor compilado. La revisión de sintaxis con
+  `ast.parse` de `backend/scanit/app.py` y `git diff --check` pasaron.
+- Con la API reiniciada, abrir un escaneo publicado, autorizar la edición y
+  guardar una referencia desde Mediciones. La cota debe mostrar el valor
+  registrado y los errores que devuelve el servidor. Si carece de escala,
+  debe mostrar la referencia guardada sin un error en metros.
+- Queda pendiente comprobar el flujo con un iPhone físico y la publicación
+  de `result.json` en R2. Este cambio reutiliza la reconstrucción existente.
 
 ### Validación original de navegación
 

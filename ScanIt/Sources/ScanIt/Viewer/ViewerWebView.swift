@@ -80,13 +80,18 @@ final class ViewerBridge {
         case .state(let state, let text):
             loadState = state
             self.message = text
-        case .thumbnail, .finishes:
+        case .thumbnail, .finishes, .closeViewer, .authorizeViewer:
             break
         }
     }
 
     func fail(setup error: String) {
         setupError = error
+        failLoading(error)
+    }
+
+    func failLoading(_ error: String) {
+        isReady = false
         loadState = .error
         message = error
     }
@@ -101,10 +106,13 @@ struct ViewerWebView: UIViewRepresentable {
     let configuration: ViewerConfiguration
     let bridge: ViewerBridge
     var onThumbnail: ((Data) -> Void)? = nil
+    var onClose: () -> Void
+    var onAuthorize: () -> Void
     var onExport: ((URL) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(bridge: bridge, configuration: configuration, onThumbnail: onThumbnail, onExport: onExport)
+        Coordinator(bridge: bridge, configuration: configuration, onThumbnail: onThumbnail,
+                    onClose: onClose, onAuthorize: onAuthorize, onExport: onExport)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -149,6 +157,7 @@ struct ViewerWebView: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "scanitViewer")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "scanitEdit", contentWorld: .page)
         webView.stopLoading()
@@ -159,20 +168,28 @@ struct ViewerWebView: UIViewRepresentable {
         private let bridge: ViewerBridge
         private let configuration: ViewerConfiguration
         private let onThumbnail: ((Data) -> Void)?
+        private let onClose: () -> Void
+        private let onAuthorize: () -> Void
         private let onExport: ((URL) -> Void)?
         private var exportDestinations: [ObjectIdentifier: URL] = [:]
 
         init(bridge: ViewerBridge, configuration: ViewerConfiguration, onThumbnail: ((Data) -> Void)?,
-             onExport: ((URL) -> Void)?) {
+             onClose: @escaping () -> Void, onAuthorize: @escaping () -> Void, onExport: ((URL) -> Void)?) {
             self.bridge = bridge
             self.configuration = configuration
             self.onThumbnail = onThumbnail
+            self.onClose = onClose
+            self.onAuthorize = onAuthorize
             self.onExport = onExport
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let parsed = ViewerBridgeMessage.parse(message.body) else { return }
             switch parsed {
+            case .closeViewer:
+                if isViewerPage(message.webView?.url) { onClose() }
+            case .authorizeViewer:
+                if isViewerPage(message.webView?.url), bridge.loadState == .loaded { onAuthorize() }
             case .thumbnail(let data): onThumbnail?(data)
             case .finishes(let data): configuration.saveFinishes(data)
             default: bridge.handle(parsed)
@@ -181,9 +198,8 @@ struct ViewerWebView: UIViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                    replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
-            let source = message.frameInfo.request.url
             guard message.name == "scanitEdit", message.frameInfo.isMainFrame,
-                  source?.scheme == ViewerAssets.scheme, source?.host == ViewerAssets.host,
+                  isViewerPage(message.webView?.url),
                   let payload = message.body as? String else {
                 replyHandler(nil, "La solicitud de guardado no es válida.")
                 return
@@ -198,14 +214,18 @@ struct ViewerWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
             let url = navigationAction.request.url
-            let source = navigationAction.sourceFrame.request.url
+            // En la primera navegación WebKit puede entregar un marco de origen
+            // sin NSURLRequest. El puente a URLRequest de Swift aborta en ese caso.
             if navigationAction.shouldPerformDownload, navigationAction.sourceFrame.isMainFrame, url?.scheme == "blob",
-               source?.scheme == ViewerAssets.scheme, source?.host == ViewerAssets.host, onExport != nil {
+               isViewerPage(webView.url), onExport != nil {
                 decisionHandler(.download)
                 return
             }
-            let allowed = url?.scheme == ViewerAssets.scheme && url?.host == ViewerAssets.host
-            decisionHandler(allowed ? .allow : .cancel)
+            decisionHandler(isViewerPage(url) ? .allow : .cancel)
+        }
+
+        private func isViewerPage(_ url: URL?) -> Bool {
+            url?.scheme == ViewerAssets.scheme && url?.host == ViewerAssets.host
         }
 
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -246,6 +266,10 @@ struct ViewerWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             bridge.fail(setup: "No se pudo cargar el visor 3D: \(error.localizedDescription)")
         }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            bridge.failLoading("El proceso del visor 3D se cerró. Pulsa Reintentar para volver a abrir el modelo.")
+        }
     }
 }
 
@@ -276,14 +300,15 @@ struct ViewerScreen: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            ViewerWebView(configuration: configuration, bridge: bridge, onThumbnail: onThumbnail) { url in
+            ViewerWebView(configuration: configuration, bridge: bridge, onThumbnail: reloadCount == 0 ? onThumbnail : nil,
+                          onClose: onClose, onAuthorize: { showOwnerApproval = true }) { url in
                 exportDirectory = url.deletingLastPathComponent()
                 exported = ModelExport(url: url)
             }
                 .id(reloadCount)
                 .ignoresSafeArea()
 
-            HStack {
+            if !bridge.isReady {
                 Button(action: onClose) {
                     Label("Cerrar", systemImage: "xmark.circle.fill")
                         .padding(.horizontal, 12)
@@ -291,15 +316,10 @@ struct ViewerScreen: View {
                         .background(.ultraThinMaterial, in: Capsule())
                 }
                 .accessibilityLabel("Cerrar el visor 3D")
-                if bridge.loadState == .loaded {
-                    Button("Autorizar web", systemImage: "qrcode.viewfinder") { showOwnerApproval = true }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 12)
+                .padding(.top, 8)
             }
-            .padding(.leading, 12)
-            .padding(.top, 8)
 
             if bridge.loadState == .error {
                 VStack(spacing: 12) {
