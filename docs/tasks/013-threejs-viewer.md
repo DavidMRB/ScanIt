@@ -65,7 +65,7 @@ Proyecto Vite en `web/` (JavaScript ES, Three.js 0.186). Detalle y comandos en
   del visor consulta `GET /models` desde otro origen. Rechaza `*`. Sin variables, CORS
   desactivado. (`app.py`, `tests/test_cors.py`).
 - Seguridad: ninguna credencial de R2 en el frontend; sin URLs permanentes; sin
-  almacenamiento persistente ni consola; peticiones sin cookies ni caché; el HTML envía
+  almacenamiento persistente para artefactos ni consola; peticiones sin cookies ni caché; el HTML envía
   `no-referrer`. El bucket sigue privado.
 - La URL del backend es configurable (`VITE_SCANIT_API_BASE_URL`; `?api=` solo en
   desarrollo para que un enlace no pueda apuntar el visor a otro backend).

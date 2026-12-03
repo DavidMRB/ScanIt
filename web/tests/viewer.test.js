@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { parseGlb } from '../src/glb.js';
 import { ModelViewer } from '../src/viewer.js';
-import { fakeRenderer, fixtureBytes } from './helpers.js';
+import { fakeRenderer, fixture, fixtureBytes } from './helpers.js';
 
 function makeViewer() {
   const container = document.createElement('div');
@@ -39,6 +39,125 @@ describe('GLB del backend', () => {
     const truncated = fixtureBytes('room-mesh.glb').slice(0, 40);
     await expect(parseGlb(truncated)).rejects.toMatchObject({ code: 'INVALID_GLB' });
   });
+});
+
+describe('capas del modelo (modo estructura / detalle)', () => {
+  async function layered() {
+    const { viewer } = makeViewer();
+    const { scene, asset } = await parseGlb(fixtureBytes('room-layers.glb'));
+    viewer.setModel(scene);
+    return { viewer, scene, asset };
+  }
+
+  it('pone una pared horizontal en planta y alinea las UV sin mover la estructura', async () => {
+    const { viewer } = await layered();
+    const spatial = JSON.parse(fixture('result-validated.json')).spatial_result;
+    const transform = new THREE.Matrix4().makeRotationY(0.23);
+    for (const surface of spatial.surfaces) {
+      surface.vertices = surface.vertices.map((vertex) => new THREE.Vector3(...vertex).applyMatrix4(transform).toArray());
+    }
+    spatial.coordinate_system.plan_reference_wall_id = 'wall-1';
+    const structure = viewer.layers.structure;
+    structure.geometry.applyMatrix4(transform);
+    const position = structure.geometry.getAttribute('position');
+    const verticesBefore = position.array.slice();
+    expect(viewer.setPlanGeometry(spatial)).toBe(true);
+    expect(viewer.configureSurfaceFinishes(spatial)).not.toBeNull();
+    viewer.plan();
+    viewer.camera.updateMatrixWorld();
+    const [start, end] = spatial.surfaces.find((surface) => surface.id === 'wall-1').vertices;
+    const project = (point) => new THREE.Vector3(...point).project(viewer.camera);
+    expect(project(start).y).toBeCloseTo(project(end).y, 6);
+    const uv = structure.geometry.getAttribute('uv1');
+    const round = (value) => Math.round(value * 1e5);
+    expect(new Set([0, 1, 2, 3].map((index) => round(uv.getX(index)))).size).toBe(2);
+    expect(new Set([0, 1, 2, 3].map((index) => round(uv.getY(index)))).size).toBe(2);
+    expect(position.array).toEqual(verticesBefore);
+    viewer.dispose();
+  });
+
+  it('el GLB del backend trae un nodo por capa y la estructura va primero', async () => {
+    const { scene, asset } = await layered();
+    expect(scene.children.map((c) => c.name)).toEqual(['structure', 'detail']);
+    expect(asset.extras).toMatchObject({ model_mode: 'both', layers: ['structure', 'detail'], default_layer: 'structure' });
+  });
+
+  it('la vista inicial es solo la estructura: la capa de detalle está oculta y no cuenta en las estadísticas', async () => {
+    const { viewer, scene } = await layered();
+    expect(viewer.hasLayers()).toBe(true);
+    expect(viewer.layerView).toBe('structure');
+    expect(scene.getObjectByName('structure').visible).toBe(true);
+    expect(scene.getObjectByName('detail').visible).toBe(false);
+    expect(viewer.stats).toMatchObject({ primitive: 'mesh', triangles: 12 });   // 4 paredes + suelo + techo
+  });
+
+  it('estructura, detalle y ambos alternan la visibilidad y las estadísticas', async () => {
+    const { viewer, scene } = await layered();
+    const structure = scene.getObjectByName('structure');
+    const detail = scene.getObjectByName('detail');
+    viewer.setLayerView('detail');
+    expect([structure.visible, detail.visible]).toEqual([false, true]);
+    expect(viewer.stats.triangles).toBe(12);
+    viewer.setLayerView('both');
+    expect([structure.visible, detail.visible]).toEqual([true, true]);
+    expect(viewer.stats.triangles).toBe(24);
+    viewer.setLayerView('structure');
+    expect([structure.visible, detail.visible]).toEqual([true, false]);
+    expect(viewer.layerView).toBe('structure');
+  });
+
+  it('una capa desconocida es un error explícito', async () => {
+    const { viewer } = await layered();
+    expect(() => viewer.setLayerView('paredes')).toThrow(/Capa desconocida/);
+  });
+
+  it('el material de la estructura solo dibuja la cara frontal: desde fuera se ve el interior', async () => {
+    const { scene } = await layered();
+    expect(scene.getObjectByName('structure').material.side).toBe(THREE.FrontSide);
+    expect(scene.getObjectByName('detail').material.side).toBe(THREE.DoubleSide);
+  });
+
+  it('un GLB sin capas (modelo antiguo o una sola) se muestra entero y no ofrece elegir', async () => {
+    const { viewer } = makeViewer();
+    viewer.setModel((await parseGlb(fixtureBytes('room-mesh.glb'))).scene);
+    expect(viewer.hasLayers()).toBe(false);
+    viewer.setLayerView('detail');            // sin las dos capas no hace nada
+    expect(viewer.stats.triangles).toBe(12);
+  });
+
+  it('al sustituir el modelo se olvidan las capas anteriores', async () => {
+    const { viewer } = await layered();
+    viewer.setModel((await parseGlb(fixtureBytes('room-mesh.glb'))).scene);
+    expect(viewer.hasLayers()).toBe(false);
+  });
+});
+
+it('alterna las fotos de Estructura con sus colores planos y libera la textura', () => {
+  const { viewer } = makeViewer();
+  const scene = new THREE.Group();
+  const geometry = new THREE.BoxGeometry(4, 2, 3);
+  const flatColor = new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 3).fill(0.8), 3);
+  geometry.setAttribute('_flat_color', flatColor);
+  const texture = new THREE.Texture();
+  const dispose = vi.spyOn(texture, 'dispose');
+  const photoMaterial = new THREE.MeshBasicMaterial({ map: texture });
+  const structure = new THREE.Mesh(geometry, photoMaterial);
+  structure.name = 'structure';
+  scene.add(structure);
+
+  viewer.setModel(scene);
+  expect(viewer.hasStructurePhotos()).toBe(true);
+  expect(structure.material).toBe(photoMaterial);
+  viewer.setStructurePhotos(false);
+  expect(structure.material.map).toBeNull();
+  expect(structure.material.vertexColors).toBe(true);
+  expect(geometry.attributes.color).toBe(flatColor);
+  viewer.setStructurePhotos(true);
+  expect(structure.material).toBe(photoMaterial);
+  viewer.setStructurePhotos(false);
+  viewer.clearModel();
+  expect(viewer.hasStructurePhotos()).toBe(false);
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 describe('ModelViewer', () => {

@@ -27,6 +27,38 @@ async function open(options = {}) {
 }
 
 describe('modos de navegación', () => {
+  it('aplica textura y color de forma independiente en Estructura y Ambos', async () => {
+    const { app, q } = await open({ embedded: true, glb: 'room-layers.glb' });
+    const mesh = app.viewer.layers.structure;
+    const editor = q('finishes');
+    expect(editor.hidden).toBe(false);
+    expect([...q('finish-surface').options].map((item) => item.label)).toEqual(
+      ['Piso', 'Techo', 'Pared 1', 'Pared 2', 'Pared 3', 'Pared 4'],
+    );
+    const change = (role, value) => {
+      const field = q(role);
+      field.value = value;
+      field.dispatchEvent(new Event('change'));
+    };
+    change('finish-surface', 'wall-1');
+    change('finish-texture', 'brick');
+    change('finish-color', '#3A5416');
+    const wall = app.viewer.surfaceFinishes.materials.get('wall-1');
+    expect(wall.map.isDataTexture).toBe(true);
+    expect(wall.color.getHexString()).toBe('3a5416');
+    change('finish-surface', 'floor-1');
+    change('finish-texture', 'wood');
+    expect(app.viewer.surfaceFinishes.materials.get('wall-1')).toBe(wall);
+    expect(mesh.geometry.groups).toHaveLength(6);
+    expect(mesh.material[0]).toBe(app.viewer.surfaceFinishes.base);
+    q('layer-detail').click();
+    expect(editor.hidden).toBe(true);
+    q('layer-both').click();
+    expect(editor.hidden).toBe(false);
+    q('finish-reset').click();
+    expect(app.viewer.surfaceFinishes.materials.has('floor-1')).toBe(false);
+    expect(app.viewer.surfaceFinishes.materials.has('wall-1')).toBe(true);
+  });
   it('antes de cargar un modelo los modos están desactivados', () => {
     const root = document.createElement('div');
     document.body.append(root);
@@ -71,6 +103,50 @@ describe('modos de navegación', () => {
     expect(app.viewer.camera.position.z).toBeLessThan(2.5);
     fire('pointerup', 60, 0);
     expect([app.viewer.walk.forward, app.viewer.walk.strafe]).toEqual([0, 0]);
+  });
+
+  it('en el visor embebido cambia solo la altura y conserva el valor al volver a Recorrido', async () => {
+    const { q, app } = await open({ embedded: true });
+    q('mode-walk').click();
+    const { walk, camera } = app.viewer;
+    walk.setAxis(1, 0);
+    walk.update(0.2);
+    walk.setAxis(0, 0);
+    walk.look(15, 20);
+    const { x, z } = camera.position;
+    const direction = camera.quaternion.clone();
+    const input = q('eye-height');
+    expect(input.value).toBe('160');
+    input.value = '152,5';
+    input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowLeft', bubbles: true }));
+    expect(walk.keys.size).toBe(0);
+    q('eye-height-apply').click();
+    expect(camera.position.toArray()).toEqual([x, 1.525, z]);
+    expect(camera.quaternion.equals(direction)).toBe(true);
+
+    walk.setAxis(1, 0);
+    walk.update(0.2);
+    expect(camera.position.y).toBe(1.525);
+    input.value = '300';
+    q('eye-height-apply').click();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(camera.position.y).toBe(1.525);
+
+    q('mode-inspect').click();
+    expect(q('eye-height-form').hidden).toBe(true);
+    q('mode-walk').click();
+    q('frame').click();
+    expect(input.value).toBe('152,5');
+    expect(camera.position.y).toBe(1.525);
+  });
+
+  it('mantiene el recorrido proporcional y desactiva los centímetros en un escaneo sin escala', async () => {
+    const { q, app } = await open({ result: 'result-unscaled.json' });
+    q('mode-walk').click();
+    expect(q('eye-height').disabled).toBe(true);
+    expect(q('eye-height-apply').disabled).toBe(true);
+    expect(q('eye-height-status').textContent).toContain('escala métrica');
+    expect(app.viewer.camera.position.y).toBeCloseTo(1.6);
   });
 
   it('Medir muestra la barra de medición; al salir se borra la medición en curso', async () => {
@@ -136,11 +212,17 @@ describe('lista de mediciones con su estado de validación', () => {
     expect(items().every((li) => !/\d m\b/.test(li.querySelector('.measurement-value').textContent))).toBe(true);
   });
 
-  it('las mediciones se dibujan sobre el modelo con su etiqueta; las que no tienen extremos solo van en la lista', async () => {
-    const { app, root, items } = await open();
-    expect(root.querySelectorAll('.labels .label')).toHaveLength(6);
-    expect(items().find((li) => li.dataset.measurement === 'room-height').querySelector('button.link')).toBeNull();
-    expect(app.viewer.scene.getObjectByName('wall-1-length')).toBeDefined();
+  it('muestra la cota de altura sobre Estructura y permite enfocarla desde el panel', async () => {
+    const { app, root, items } = await open({ glb: 'room-layers.glb', embedded: true });
+    expect(app.viewer.layerView).toBe('structure');
+    expect(root.querySelectorAll('.labels .label')).toHaveLength(7);
+    const height = app.viewer.scene.getObjectByName('room-height');
+    expect(height.children.filter((child) => child.isMesh).map((point) => point.position.toArray()))
+      .toEqual([[0, 0, 5], [0, 2.5, 5]]);
+    items().find((li) => li.dataset.measurement === 'room-height').querySelector('button.link').click();
+    const label = root.querySelector('.labels [data-measurement="room-height"]');
+    expect(label.textContent).toBe('Altura (suelo a techo): 2.500 m');
+    expect(label.classList.contains('selected')).toBe(true);
   });
 
   it('"Mostrar en el modelo" oculta y vuelve a mostrar las mediciones', async () => {

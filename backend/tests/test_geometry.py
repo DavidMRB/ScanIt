@@ -6,12 +6,14 @@ desconocida (escala `S`, rotación con inclinación, traslación). Las poses de
 cámara son coherentes con ambos mundos, como las de un SfM real."""
 
 import json
+from copy import deepcopy
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from scanit.config import Settings
+from scanit import geometry
 from scanit.geometry import process_geometry
 from scanit.pipeline_error import PipelineError
 
@@ -39,6 +41,15 @@ L_SHAPE = [(0, 0), (4, 0), (4, 2), (2, 2), (2, 5), (0, 5)]
 
 def polygon_area(polygon):
     return 0.5 * abs(sum(x1 * z2 - x2 * z1 for (x1, z1), (x2, z2) in zip(polygon, polygon[1:] + polygon[:1])))
+
+
+def polygon_centroid(polygon):
+    """Centroide del área (cae dentro de una L; la media de los vértices puede caer sobre una pared)."""
+    ring = list(zip(polygon, polygon[1:] + polygon[:1]))
+    area = sum(x1 * z2 - x2 * z1 for (x1, z1), (x2, z2) in ring)
+    cx = sum((x1 + x2) * (x1 * z2 - x2 * z1) for (x1, z1), (x2, z2) in ring) / (3 * area)
+    cz = sum((z1 + z2) * (x1 * z2 - x2 * z1) for (x1, z1), (x2, z2) in ring) / (3 * area)
+    return cx, cz
 
 
 def inside(polygon, x, z):
@@ -71,12 +82,16 @@ def sample_polygon_room(polygon, density=450, noise=0.004, seed=1):
     return np.vstack([pts, outliers])
 
 
-def scene(polygon, **kw):
-    """Nube COLMAP, colores, imágenes (poses COLMAP) y frames (poses ARKit)."""
-    ark = sample_polygon_room(polygon, **kw) @ ROOM_YAW.T + ROOM_SHIFT
+def scene(polygon, keep=None, **kw):
+    """Nube COLMAP, colores, imágenes (poses COLMAP) y frames (poses ARKit). `keep(puntos)` filtra la
+    habitación en su propio sistema (para simular lo que no se escaneó)."""
+    room_points = sample_polygon_room(polygon, **kw)
+    if keep is not None:
+        room_points = room_points[keep(room_points)]
+    ark = room_points @ ROOM_YAW.T + ROOM_SHIFT
     colmap = S * ark @ RW.T + TW
     colors = np.full((len(ark), 3), 0.6)
-    mean_x, mean_z = np.mean([p[0] for p in polygon]), np.mean([p[1] for p in polygon])
+    mean_x, mean_z = polygon_centroid(polygon)
     center = np.array([mean_x, 1.3, mean_z]) @ ROOM_YAW.T + ROOM_SHIFT
     images, frames = [], []
     for i in range(16):
@@ -128,6 +143,29 @@ def test_rectangular_room_is_oriented_scaled_and_decomposed(rect_result):
     assert len(r.dimensions["wall_groups"]) == 2
 
 
+def test_room_heading_keeps_lengths_and_rotates_the_cloud_with_the_surfaces(settings, monkeypatch):
+    points, colors, images, frames = scene(RECT, density=120)
+    detected = []
+    detect = geometry.detect_planes
+
+    def same_planes(cloud, diagonal, config):
+        if not detected:
+            detected.extend(detect(cloud, diagonal, config))
+        return deepcopy(detected)
+
+    monkeypatch.setattr(geometry, "detect_planes", same_planes)
+    original = process_geometry(points, colors, images, frames, 1 / S, settings, build_mesh=False)
+    aligned = process_geometry(points, colors, images, frames, 1 / S, settings, build_mesh=False, room_shape="irregular")
+    assert aligned.dimensions["wall_lengths"] == original.dimensions["wall_lengths"]
+    reference = aligned.spatial_result["coordinate_system"]["plan_reference_wall_id"]
+    wall = next(surface for surface in aligned.spatial_result["surfaces"] if surface["id"] == reference)
+    assert wall["vertices"][0][2] == pytest.approx(wall["vertices"][1][2], abs=1e-8)
+    heading = np.asarray(aligned.transform["heading_rotation_scanit"])
+    expected = ((np.asarray(original.cloud.points) - original.transform["translation"]) @ heading.T
+                + aligned.transform["translation"])
+    assert np.allclose(aligned.cloud.points, expected, atol=1e-7)
+
+
 def test_surface_normals_point_into_the_room_and_match_vertex_winding(rect_result):
     centre = np.array(rect_result.spatial_result["bounds"]["max"]) / 2
     for s in rect_result.spatial_result["surfaces"]:
@@ -166,14 +204,80 @@ def test_l_shaped_room_keeps_per_wall_dimensions(settings):
     assert r.quality["corner_count"] == 6
 
 
-def test_missing_ceiling_is_a_warning_not_an_invented_surface(settings):
+def _without_ceiling():
     colmap, colors, images, frames = scene(RECT)
     ark_y = (colmap @ RW)[:, 1] - (TW @ RW)[1]      # y del mundo ARKit (× S)
     keep = ark_y / S < HEIGHT - 0.3
-    r = process_geometry(colmap[keep], colors[keep], images, frames, 1 / S, settings)
+    return colmap[keep], colors[keep], images, frames
+
+
+def test_missing_ceiling_is_inferred_and_flagged(settings):
+    colmap, colors, images, frames = _without_ceiling()
+    r = process_geometry(colmap, colors, images, frames, 1 / S, settings)
+    ceiling = by_kind(r, "ceiling")
+    assert len(ceiling) == 1 and ceiling[0]["inferred"] is True
+    assert {"NO_CEILING_DETECTED", "CEILING_INFERRED"} <= {w["code"] for w in r.warnings}
+    assert r.quality["shell"]["ceiling_inferred"] is True
+    assert r.dimensions["room_height"] == pytest.approx(HEIGHT, abs=0.4)   # aproximada: viene de la nube
+    assert not by_kind(r, "floor")[0].get("inferred")
+
+
+def test_missing_ceiling_without_shell_is_a_warning_not_an_invented_surface(settings):
+    colmap, colors, images, frames = _without_ceiling()
+    r = process_geometry(colmap, colors, images, frames, 1 / S, replace(settings, shell_enabled=False))
     assert not by_kind(r, "ceiling") and r.dimensions["room_height"] is None
     assert "NO_CEILING_DETECTED" in {w["code"] for w in r.warnings}
     assert by_kind(r, "floor")
+
+
+def test_unscanned_wall_is_inferred_and_the_room_is_closed(settings):
+    # No se escaneó la pared x = 4: la habitación debe seguir siendo un cuarto cerrado.
+    colmap, colors, images, frames = scene(RECT, keep=lambda p: p[:, 0] < 3.97)
+    r = process_geometry(colmap, colors, images, frames, 1 / S, settings)
+    walls = by_kind(r, "wall")
+    assert len(walls) == 4 and sum(1 for w in walls if w.get("inferred")) == 1
+    assert {"WALLS_INFERRED"} <= {w["code"] for w in r.warnings}
+    assert r.quality["corner_count"] == 4 and r.quality["shell"]["walls_inferred"] == 1
+    inferred = next(w for w in walls if w.get("inferred"))
+    # La pared inferida cae donde acaba lo escaneado: a 4 m de la pared opuesta y perpendicular a las vecinas.
+    n = np.array(inferred["normal"])
+    opposite = next(w for w in walls if w is not inferred and np.dot(w["normal"], n) < -0.9)
+    gap = abs(np.dot(np.array(opposite["vertices"][0]) - np.array(inferred["vertices"][0]), n))
+    assert gap == pytest.approx(4.0, abs=0.35)
+    neighbours = [w for w in walls if w is not inferred and abs(np.dot(w["normal"], n)) < 0.2]
+    assert len(neighbours) == 2
+    lengths = sorted(w["length"] for w in r.dimensions["wall_lengths"])
+    assert lengths == pytest.approx([4, 4, 5, 5], rel=0.1)
+    assert {w["endpoints"] for w in r.dimensions["wall_lengths"]} == {"inferred", "corners"}
+    # El polígono del suelo coincide con el de las paredes: la habitación es un solo cuarto cerrado.
+    floor = by_kind(r, "floor")[0]
+    assert len(floor["vertices"]) == 4
+    assert polygon_area([(v[0], v[2]) for v in floor["vertices"]]) == pytest.approx(20, rel=0.12)
+
+
+def test_wall_alignment_switch_straightens_a_skewed_room_and_says_so(settings):
+    # Habitación con una esquina de 80°: sin el interruptor se respeta lo observado; con él, 90° y un aviso.
+    skewed = [(0, 0), (4, 0), (4.6, 5), (0, 5)]
+    colmap, colors, images, frames = scene(skewed)
+    plain = process_geometry(colmap, colors, images, frames, 1 / S, settings)
+    aligned = process_geometry(colmap, colors, images, frames, 1 / S, replace(settings, shell_orthogonalize_deg=20.0))
+    assert plain.quality["shell"]["alignment"] is None and "WALLS_ALIGNED" not in {w["code"] for w in plain.warnings}
+    info = aligned.quality["shell"]["alignment"]
+    assert info is not None and info["snapped"] and "WALLS_ALIGNED" in {w["code"] for w in aligned.warnings}
+    normals = [np.array(w["normal"])[[0, 2]] for w in by_kind(aligned, "wall")]
+    for b in normals:                       # cada pared es perpendicular o paralela a la primera
+        dot = abs(float(normals[0] @ b))
+        assert min(dot, abs(1 - dot)) < 1e-6
+
+
+def test_closed_shell_surfaces_share_their_corners(rect_result):
+    floor = by_kind(rect_result, "floor")[0]["vertices"]
+    corners = {tuple(round(c, 6) for c in (p["position"][0], p["position"][2]))
+               for p in rect_result.spatial_result["measurement_points"] if p["id"].endswith("-floor")}
+    assert {(round(v[0], 6), round(v[2], 6)) for v in floor} == corners
+    for wall in by_kind(rect_result, "wall"):
+        base = {(round(v[0], 6), round(v[2], 6)) for v in wall["vertices"][:2]}
+        assert base <= corners
 
 
 def test_explicit_errors(settings):

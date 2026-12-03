@@ -32,6 +32,24 @@ final class ScanSession {
         phase = ScanPhase.allCases[index + 1]
     }
 
+    /// Fase a la que se puede volver desde la actual; `nil` si no se puede retroceder.
+    /// No hay retroceso desde la subida, el procesamiento ni el resultado: el job ya
+    /// existe en el backend y se sale con sus propios botones.
+    var previousPhase: ScanPhase? {
+        switch phase {
+        case .metricReference: return .start
+        case .guidedCapture: return .metricReference
+        case .review: return .guidedCapture
+        default: return nil
+        }
+    }
+
+    /// Retrocede una fase, si `previousPhase` lo permite. Conserva la decisión sobre la referencia.
+    func goBack() {
+        guard let previous = previousPhase else { return }
+        phase = previous
+    }
+
     /// Salta hacia delante a `target`; nunca retrocede (el flujo de envío puede
     /// avanzar varias fases seguidas, p. ej. una reanudación).
     func move(to target: ScanPhase) {
@@ -45,6 +63,10 @@ final class ScanSession {
     func restartCapture() {
         phase = .guidedCapture
         scanID = nil
+    }
+
+    func continueCapture() {
+        phase = .guidedCapture
     }
 
     func reset() {

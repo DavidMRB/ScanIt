@@ -6,6 +6,7 @@ import Observation
 struct FlowFailure: Equatable, Sendable {
     let message: String
     let retryable: Bool
+    var canContinueCapture = false
 }
 
 /// Etapas del flujo entre el final de la captura y el resultado. Separa lo que
@@ -38,6 +39,9 @@ final class ScanProcessingFlow {
 
     private(set) var step: FlowStep = .idle
     private(set) var scanID: String?
+    private(set) var scanServerURL: URL?
+    private(set) var savedScanID: UUID?
+    private(set) var libraryWarning: String?
     private(set) var uploadedCount = 0
     private(set) var totalCount = 0
     private(set) var checkResult: ReferenceCheckResponse?
@@ -49,6 +53,7 @@ final class ScanProcessingFlow {
     private(set) var registeringMeasurementID: String?
 
     let configuration: UploadConfiguration
+    let library: ScanLibrary
     @ObservationIgnored private let makeClient: ClientProvider
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var frames: [CandidateFrame] = []
@@ -58,20 +63,41 @@ final class ScanProcessingFlow {
     @ObservationIgnored private var referenceSent = false
     @ObservationIgnored private var checkAccepted = false
     @ObservationIgnored private var jobID: String?
+    @ObservationIgnored private var failedJobBeingReplaced: String?
+    @ObservationIgnored private var deletionPublicKey: String?
+    private(set) var modelMode: ModelMode = .default
+    private(set) var roomShape: RoomShape = .auto
 
-    init(configuration: UploadConfiguration = UploadConfiguration(),
+    var captureNeedsMoreFrames: Bool {
+        guard case .failed(let failure) = step else { return false }
+        return failure.canContinueCapture
+    }
+
+    init(configuration: UploadConfiguration = UploadConfiguration(), library: ScanLibrary = ScanLibrary(),
          makeClient: @escaping ClientProvider = { try ScanItAPIClient() }) {
         self.configuration = configuration
+        self.library = library
         self.makeClient = makeClient
     }
 
-    /// Inicia el envío de los frames aceptados con la referencia elegida.
-    func start(frames: [CandidateFrame], reference: MetricReference) {
-        reset()
+    /// Inicia el envío de los frames aceptados con la referencia elegida y el modo de modelo pedido.
+    func start(frames: [CandidateFrame], reference: MetricReference, mode: ModelMode = .default,
+               roomShape: RoomShape = .auto) {
+        if captureNeedsMoreFrames {
+            guard frames.count > totalCount else { return }
+            failedJobBeingReplaced = jobID
+            jobID = nil
+            job = nil
+            step = .uploading
+        } else {
+            reset()
+            decision = reference.decision
+            board = reference.decision == .useReference ? reference.board : nil
+            dimensions = reference.dimensions
+        }
+        modelMode = mode
+        self.roomShape = roomShape
         self.frames = frames
-        decision = reference.decision
-        board = reference.decision == .useReference ? reference.board : nil
-        dimensions = reference.dimensions
         totalCount = frames.count
         launch()
     }
@@ -98,7 +124,7 @@ final class ScanProcessingFlow {
         registeringMeasurementID = measurementID
         defer { registeringMeasurementID = nil }
         do {
-            let client = try makeClient()
+            let client = try scanClient()
             _ = try await client.addMeasurementReference(scanID: scanID, measurementID: measurementID, mReal: meters)
             measurements = try await client.getMeasurements(scanID: scanID)
             return nil
@@ -115,6 +141,9 @@ final class ScanProcessingFlow {
         task = nil
         step = .idle
         scanID = nil
+        scanServerURL = nil
+        savedScanID = nil
+        libraryWarning = nil
         uploadedCount = 0
         totalCount = 0
         checkResult = nil
@@ -129,6 +158,10 @@ final class ScanProcessingFlow {
         referenceSent = false
         checkAccepted = false
         jobID = nil
+        failedJobBeingReplaced = nil
+        deletionPublicKey = nil
+        modelMode = .default
+        roomShape = .auto
     }
 
     private func launch() {
@@ -151,13 +184,18 @@ final class ScanProcessingFlow {
             step = .failed(FlowFailure(message: "Falta la decisión sobre la referencia métrica.", retryable: false))
             return
         }
-        let client = try makeClient()
+        let client = try scanClient()
 
         if scanID == nil {
             step = .preparing
+            #if os(iOS)
+            deletionPublicKey = try ScanDeletionSecurity.publicKeyForNewScan()
+            #endif
             let created = try await client.createScan(deviceModel: DeviceInfo.modelIdentifier,
-                                                      iosVersion: DeviceInfo.systemVersion)
+                                                      iosVersion: DeviceInfo.systemVersion,
+                                                      deletionPublicKey: deletionPublicKey)
             scanID = created.scanId
+            scanServerURL = client.baseURL
         }
         guard let scanID else { return }
         if !referenceSent {
@@ -171,7 +209,7 @@ final class ScanProcessingFlow {
         // la referencia aparece lo bastante. La app no detecta marcadores.
         if decision == .useReference && !checkAccepted {
             step = .uploadingCheckSubset
-            let subset = UploadPlanner.referenceCheckSubset(frames, count: configuration.referenceCheckFrameCount)
+            let subset = UploadPlanner.referenceCheckFrames(frames, count: configuration.referenceCheckFrameCount)
             try await upload(subset, client: client, scanID: scanID)
             let result = try await client.checkMetricReference(
                 scanID: scanID, frameIDs: subset.map { $0.metadata.frameID.uuidString })
@@ -190,17 +228,63 @@ final class ScanProcessingFlow {
             step = .startingJob
             // Si una creación anterior llegó al backend pero su respuesta se perdió,
             // se reutiliza ese job en vez de provocar `JOB_ALREADY_EXISTS`.
-            if let existing = try await client.getScan(scanID: scanID).latestJob {
+            if let existing = try await client.getScan(scanID: scanID).latestJob,
+               existing.jobId != failedJobBeingReplaced {
                 jobID = existing.jobId
+                saveAcceptedJob(scanID: scanID, jobID: existing.jobId, status: existing.processingStatus, serverURL: client.baseURL)
             } else {
-                let created = try await client.createJob(scanID: scanID)
+                let created = try await client.createJob(scanID: scanID, mode: modelMode, roomShape: roomShape)
                 job = created
                 jobID = created.jobId
+                saveAcceptedJob(scanID: scanID, jobID: created.jobId, status: created.processingStatus, serverURL: client.baseURL)
             }
         }
         guard let jobID else { return }
         step = .processing
+        await saveCaptureThumbnail()
+        try Task.checkCancellation()
         try await track(client: client, scanID: scanID, jobID: jobID)
+    }
+
+    private func scanClient() throws -> ScanItAPIClient {
+        if let scanServerURL { return try ScanItAPIClient(baseURLString: scanServerURL.absoluteString) }
+        return try makeClient()
+    }
+
+    private func saveAcceptedJob(scanID: String, jobID: String, status: ProcessingStatus, serverURL: URL) {
+        do {
+            savedScanID = try library.recordJob(scanID: scanID, serverURL: serverURL, jobID: jobID,
+                                                status: status, deletionPublicKey: deletionPublicKey)
+            libraryWarning = nil
+        } catch {
+            libraryWarning = "No se pudo guardar el historial local. Código: \(scanID)."
+        }
+    }
+
+    private func saveCaptureThumbnail() async {
+        guard let savedScanID, library.thumbnailURL(for: savedScanID) == nil else { return }
+        let walls = frames.filter { $0.zone.hasPrefix(CaptureZone.wallPrefix) }
+        let candidates = walls.isEmpty ? frames : walls
+        guard !candidates.isEmpty else { return }
+        let url = candidates[candidates.count / 2].imageURL
+        do {
+            let data = try await Task.detached(priority: .utility) { try ScanThumbnail.fromPhoto(url) }.value
+            try library.storeThumbnail(data, for: savedScanID, kind: .capture)
+        } catch {
+            if self.savedScanID == savedScanID {
+                libraryWarning = "El código del escaneo está guardado. No se pudo guardar la foto de portada."
+            }
+        }
+    }
+
+    private func saveFinalStatus(_ current: JobResponse, publication: PublicationStatus? = nil) {
+        guard let savedScanID else { return }
+        do {
+            try library.updateStatus(id: savedScanID, jobID: current.jobId,
+                                     processing: current.processingStatus, publication: publication)
+        } catch {
+            libraryWarning = "No se pudo actualizar el estado en el historial local."
+        }
     }
 
     /// Sube los frames que el backend aún no tiene. El backend es idempotente y
@@ -228,13 +312,17 @@ final class ScanProcessingFlow {
             job = current
             switch current.processingStatus {
             case .completed:
+                saveFinalStatus(current)
                 scan = try await client.getScan(scanID: scanID)
+                saveFinalStatus(current, publication: scan?.publicationStatus)
                 measurements = try await client.getMeasurements(scanID: scanID)
                 models = try await client.getModels(scanID: scanID)
                 step = .finished
                 return
             case .failed:
-                step = .failed(FlowFailure(message: Self.describe(job: current), retryable: false))
+                saveFinalStatus(current)
+                step = .failed(FlowFailure(message: Self.describe(job: current), retryable: false,
+                                           canContinueCapture: Self.canContinueCapture(after: current)))
                 return
             default:
                 try await Task.sleep(for: .seconds(configuration.pollIntervalSeconds))
@@ -243,6 +331,16 @@ final class ScanProcessingFlow {
     }
 
     // MARK: - Mensajes de error
+
+    private static func canContinueCapture(after job: JobResponse) -> Bool {
+        guard let code = job.error?.errorCode else { return false }
+        switch code {
+        case "SFM_NO_MODEL", "SFM_TOO_FEW_REGISTERED_IMAGES", "GRAVITY_NOT_ESTIMABLE", "GRAVITY_INCONSISTENT":
+            return true
+        default:
+            return false
+        }
+    }
 
     private static func describe(job: JobResponse) -> String {
         guard let error = job.error else { return "El procesamiento falló sin detalle del backend." }
@@ -262,7 +360,10 @@ final class ScanProcessingFlow {
                 let text = body.map { "\($0.errorCode): \($0.message)" } ?? "el backend respondió \(status) sin detalle"
                 return FlowFailure(message: text, retryable: false)
             case .transport(let message):
-                return FlowFailure(message: "Sin conexión con el backend: \(message)", retryable: true)
+                return FlowFailure(message: "Sin conexión con el backend: \(message). Comprueba que el iPhone y el PC "
+                                   + "están en la misma red, que el backend se lanzó con SCANIT_HOST=0.0.0.0 y que la "
+                                   + "IP de SCANIT_API_BASE_URL es la del adaptador conectado del PC "
+                                   + "(docs/development-environment.md).", retryable: true)
             case .notImplemented:
                 return FlowFailure(message: "Operación no implementada.", retryable: false)
             }

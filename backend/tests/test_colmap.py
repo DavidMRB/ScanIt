@@ -34,6 +34,42 @@ def test_job_parameters_validation():
             validate_job_parameters(bad)
 
 
+def test_model_mode_parameter_is_validated_and_defaults_to_structure(tmp_path):
+    validate_job_parameters({"model_mode": "both"})
+    for bad in ({"model_mode": "todo"}, {"model_mode": 1}):
+        with pytest.raises(ValueError):
+            validate_job_parameters(bad)
+    settings = replace(Settings(), data_dir=tmp_path)
+    assert colmap.resolve_model_mode(settings, {}) == "structure"
+    assert colmap.resolve_model_mode(settings, {"model_mode": "detail"}) == "detail"
+
+
+def test_room_shape_parameter_accepts_the_three_presets():
+    for shape in ("auto", "rectangular", "irregular"):
+        validate_job_parameters({"room_shape": shape})
+    with pytest.raises(ValueError, match="room_shape"):
+        validate_job_parameters({"room_shape": "square"})
+
+
+def test_align_walls_parameter_must_be_a_boolean():
+    validate_job_parameters({"align_walls": True})
+    validate_job_parameters({"align_walls": False})
+    for bad in ({"align_walls": 1}, {"align_walls": "true"}):
+        with pytest.raises(ValueError):
+            validate_job_parameters(bad)
+
+
+def test_structure_mode_skips_mvs_unless_it_is_requested_explicitly(tmp_path):
+    settings = replace(Settings(), data_dir=tmp_path)
+    assert ColmapParams.resolve(settings, {}).run_mvs is False                       # estructura: sin MVS
+    assert ColmapParams.resolve(settings, {"model_mode": "detail"}).run_mvs is True
+    assert ColmapParams.resolve(settings, {"model_mode": "both"}).run_mvs is True
+    assert ColmapParams.resolve(settings, {"model_mode": "detail", "run_mvs": False}).run_mvs is False
+    assert ColmapParams.resolve(settings, {"run_mvs": True}).run_mvs is True         # lo explícito manda
+    assert ColmapParams.resolve(replace(settings, mvs_enabled=False), {"model_mode": "both"}).run_mvs is False
+    assert ColmapParams.resolve(replace(settings, default_model_mode="detail"), {}).run_mvs is True
+
+
 def test_job_parameters_override_server_settings(tmp_path):
     settings = replace(Settings(), data_dir=tmp_path, mvs_max_image_size=1000)
     resolved = ColmapParams.resolve(settings, {"mvs_max_image_size": 640, "run_mvs": False})
@@ -188,6 +224,32 @@ def test_mvs_success_writes_source_image_config(tmp_path, fake_colmap):
     assert result.num_points == 100 and result.attempts == [1000]
     cfg = (tmp_path / "ws" / "dense" / "stereo" / "patch-match.cfg").read_text()
     assert cfg == "a.jpg\n__auto__, 5\nb.jpg\n__auto__, 5\n"
+
+
+def test_mvs_uses_dedicated_binary_and_checks_its_cuda(tmp_path, fake_colmap):
+    # El binario general no existe: solo el de MVS se ejecuta (SfM y MVS pueden usar COLMAP distintos).
+    p = params(tmp_path, binary=str(tmp_path / "no-such-colmap"), mvs_binary=fake_colmap)
+    logs = []
+    runner = ColmapRunner(p, tmp_path / "logs", logs.append)
+    result = run_mvs(tmp_path / "ws", tmp_path, _sfm(tmp_path), runner, p, logs.append)
+    assert result.num_points == 100
+    assert all(fake_colmap in line for line in logs if line.startswith("[mvs_"))
+
+
+def test_cuda_check_reports_unrecognized_banner_instead_of_assuming(tmp_path):
+    broken = tmp_path / "broken_colmap"
+    broken.write_text("#!/bin/sh\necho 'docker: Cannot connect to the Docker daemon' >&2\nexit 125\n")
+    broken.chmod(broken.stat().st_mode | stat.S_IEXEC)
+    with pytest.raises(PipelineError) as exc:
+        colmap.colmap_has_cuda(str(broken))
+    assert exc.value.error_code == "COLMAP_BANNER_UNRECOGNIZED"
+    assert "Docker daemon" in exc.value.message and "125" in exc.value.message
+
+
+def test_mvs_binary_defaults_to_the_general_binary(tmp_path):
+    assert ColmapParams.resolve(replace(Settings(), data_dir=tmp_path), {}).mvs_binary == ""
+    resolved = ColmapParams.resolve(replace(Settings(), data_dir=tmp_path, colmap_mvs_binary="/x/colmap-mvs"), {})
+    assert resolved.mvs_binary == "/x/colmap-mvs"
 
 
 def test_mvs_reduces_image_size_on_gpu_oom(tmp_path, fake_colmap, monkeypatch):

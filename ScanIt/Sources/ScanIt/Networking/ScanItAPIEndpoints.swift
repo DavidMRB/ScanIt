@@ -5,11 +5,13 @@ import Foundation
 private struct CreateScanBody: Encodable {
     let deviceModel: String
     let iosVersion: String
+    let deletionPublicKey: String?
 
     enum CodingKeys: String, CodingKey {
         case deviceModel = "device_model"
         case iosVersion = "ios_version"
         case captureMethod = "capture_method"
+        case deletionPublicKey = "deletion_public_key"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -17,6 +19,32 @@ private struct CreateScanBody: Encodable {
         try c.encode(deviceModel, forKey: .deviceModel)
         try c.encode(iosVersion, forKey: .iosVersion)
         try c.encode("photogrammetry", forKey: .captureMethod)
+        try c.encodeIfPresent(deletionPublicKey, forKey: .deletionPublicKey)
+    }
+}
+
+/// `POST /scans/{id}/process`: modo del modelo y forma de la habitación.
+private struct CreateJobBody: Encodable {
+    let modelMode: ModelMode
+    let roomShape: RoomShape
+
+    enum CodingKeys: String, CodingKey {
+        case parameters
+    }
+
+    private struct Parameters: Encodable {
+        let modelMode: String
+        let roomShape: String
+
+        enum CodingKeys: String, CodingKey {
+            case modelMode = "model_mode"
+            case roomShape = "room_shape"
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(Parameters(modelMode: modelMode.rawValue, roomShape: roomShape.rawValue), forKey: .parameters)
     }
 }
 
@@ -127,10 +155,25 @@ extension ScanItAPIClient {
     }
 
     /// `POST /scans`.
-    func createScan(deviceModel: String, iosVersion: String, session: URLSession = .shared) async throws -> ScanResponse {
-        let body = try JSONEncoder().encode(CreateScanBody(deviceModel: deviceModel, iosVersion: iosVersion))
+    func createScan(deviceModel: String, iosVersion: String, deletionPublicKey: String? = nil,
+                    session: URLSession = .shared) async throws -> ScanResponse {
+        let body = try JSONEncoder().encode(CreateScanBody(deviceModel: deviceModel, iosVersion: iosVersion,
+                                                          deletionPublicKey: deletionPublicKey))
         return try await perform(jsonRequest("scans", method: "POST", body: body), as: ScanResponse.self, session: session)
     }
+
+    #if os(iOS)
+    private struct DeletedPublication: Decodable, Sendable {
+        let publicationStatus: PublicationStatus
+    }
+
+    func deletePublication(scanID: String, proof: ScanDeletionSecurity.Proof,
+                           session: URLSession = .shared) async throws -> PublicationStatus {
+        let body = try JSONEncoder().encode(proof)
+        let request = jsonRequest("scans/\(scanID)/publication", method: "DELETE", body: body)
+        return try await perform(request, as: DeletedPublication.self, session: session).publicationStatus
+    }
+    #endif
 
     /// `PUT /scans/{id}/metric-reference` con la decisión y, si corresponde, la
     /// board y sus medidas reales.
@@ -156,9 +199,12 @@ extension ScanItAPIClient {
         return try await perform(request, body: multipart.body, as: FrameBatchResponse.self, session: session)
     }
 
-    /// `POST /scans/{id}/process`: crea el job y responde `202` de inmediato.
-    func createJob(scanID: String, session: URLSession = .shared) async throws -> JobResponse {
-        try await perform(jsonRequest("scans/\(scanID)/process", method: "POST"), as: JobResponse.self, session: session)
+    /// `POST /scans/{id}/process`: crea el job con el modo de modelo elegido y responde `202` de inmediato.
+    func createJob(scanID: String, mode: ModelMode = .default, roomShape: RoomShape = .auto,
+                   session: URLSession = .shared) async throws -> JobResponse {
+        let body = try JSONEncoder().encode(CreateJobBody(modelMode: mode, roomShape: roomShape))
+        return try await perform(jsonRequest("scans/\(scanID)/process", method: "POST", body: body),
+                                 as: JobResponse.self, session: session)
     }
 
     /// `GET /scans/{id}/jobs/{job_id}`.

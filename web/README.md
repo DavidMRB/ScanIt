@@ -1,97 +1,52 @@
-# Web — visor Three.js (Task 013)
+# Visor web de ScanIt
 
-Visor 3D del MVP. Muestra el `model.glb` de un escaneo publicado, que se descarga
-de Cloudflare R2 (bucket **privado**) con una URL prefirmada que le entrega el
-backend. Esta versión solo visualiza: sin mediciones, error ni edición (Tasks
-014/015).
+Visor Three.js compartido por el navegador y la app iOS. Abre el modelo de un escaneo publicado, muestra sus cotas y permite inspeccionar el espacio, cambiar acabados y preparar una distribución de muebles.
 
-## Cómo obtiene el modelo
+## Preparar y ejecutar
 
-```text
-GET {backend}/scans/{scan_id}/models      contrato: docs/contracts/storage-and-result.md
-   ↓  artefactos con storage_key + url prefirmada + url_expires_at (solo si PUBLISHED)
-fetch(url)  →  GLB  →  GLTFLoader  →  Three.js
-```
-
-- `src/modelsApi.js` consume el contrato de `GET /models` y valida su forma.
-- `src/artifactSession.js` guarda las URLs **solo en memoria** y las renueva
-  volviendo a llamar a `GET /models` cuando faltan menos de 30 s para que caduquen.
-- `src/assetLoader.js` descarga el artefacto; si el almacenamiento responde 401/403
-  (o falla la red porque la respuesta de error no lleva cabeceras CORS) pide
-  URLs nuevas y reintenta **una** vez. Comprueba tamaño y SHA-256 con los valores
-  del contrato.
-- `src/viewer.js` es la escena: cámara, luces, `OrbitControls` (rotar, zoom, pan),
-  encuadre automático, malla o nube de puntos (la primitiva `POINTS` del GLB).
-- `src/metadata.js` lee `result.json` solo para informar: método de
-  reconstrucción, fuente de escala, estado de calibración, estado métrico y unidad
-  (`arbitrary_unit` si no hay escala). Un modelo disponible no implica mediciones
-  validadas.
-
-El navegador **nunca** conoce las claves de R2: solo recibe URLs prefirmadas de
-lectura con caducidad. Esas URLs no se guardan (ni almacenamiento del navegador,
-ni cookies, ni caché HTTP), no se escriben en la consola ni en la página, y las
-peticiones van sin cookies (`credentials: 'omit'`, `cache: 'no-store'`).
-
-## Configuración
-
-| Qué | Cómo |
-|---|---|
-| URL del backend | `VITE_SCANIT_API_BASE_URL` al construir (p. ej. `http://127.0.0.1:8000`). No es un secreto. |
-| Escaneo | `?scan=scan-xxxxxxxxxxxx` en la URL, o el cuadro de texto de la página |
-| Solo en desarrollo | `?api=http://...` sobrescribe la URL del backend (desactivado en la versión construida) |
-
-El backend debe permitir el origen del visor (`SCANIT_VIEWER_ORIGINS`, solo `GET`)
-y el bucket R2 también (`python -m scanit.publication cors`).
-
-## Uso
-
-Requiere Node ≥ 22.22 (en WSL2; ver `docs/development-environment.md`).
+Requiere Node.js 22.22 o superior y un [backend local](../backend/README.md) en funcionamiento. Desde la raíz del repositorio:
 
 ```bash
 cd web
-npm install
-VITE_SCANIT_API_BASE_URL=http://127.0.0.1:8000 npm run dev      # http://127.0.0.1:5173/?scan=<scan_id>
-npm test                                                         # pruebas unitarias y de integración (Vitest)
-npm run test:e2e                                                 # Chromium real con WebGL (Playwright)
-npm run build                                                    # dist/
+cp -n vite.env.example .env.local
+npm ci
+npm run dev
 ```
 
-Backend para el visor:
+Abre `http://127.0.0.1:5173`. Escribe el código `scan-…` o inclúyelo en la URL como `?scan=<scan_id>`. En `.env.local`, `VITE_SCANIT_API_BASE_URL` define la dirección pública de la API para el cliente y vale `http://127.0.0.1:8000` en el ejemplo. Durante el desarrollo puedes cambiarla para una visita con `?api=<url>`. La compilación de producción usa la configuración indicada al construirla.
+
+Añade el origen exacto del visor a `SCANIT_VIEWER_ORIGINS`. Si alternas entre `localhost` y `127.0.0.1`, configura ambos explícitamente. Después de cambiar los orígenes, reinicia la API y aplica el [CORS del bucket](../GUIA-EJECUCION.md#cors-de-r2-una-vez-o-si-cambias-de-origen).
+
+## Uso del visor
+
+| Opción | Qué permite |
+| --- | --- |
+| **Inspección** y **Planta** | Girar y encuadrar el modelo, o verlo desde arriba cuando existe una planta. |
+| **Recorrido** | Moverse con WASD, flechas o joystick. Con piso métrico, la estatura fija la cámara 15 cm por debajo del valor introducido. |
+| **Medir** y **Mediciones** | Medir entre dos puntos, consultar cotas del escaneo y registrar una medida real en metros para una cota existente. |
+| **Estructura**, **Detalle** y **Ambos** | Elegir capas cuando el modelo incluye las dos representaciones. **Fotos** aparece cuando la estructura incluye proyección fotográfica. |
+| **Acabados** | Elegir colores y texturas por superficie, guardar los cambios y exportar un GLB con el diseño visible. |
+| **Muebles** | Colocar y editar piezas del catálogo en el suelo de un modelo con estructura y escala métrica. |
+
+Para guardar en web, usa **Autorizar edición → Mostrar código QR**. Aprueba el código con el iPhone vinculado al escaneo mediante Face ID o el código del dispositivo. La sesión web exige HTTPS o HTTP en loopback. El iPhone puede consultar los muebles guardados y guardar acabados con autorización nativa. Véase la [guía de autorización](../docs/tasks/015b-owner-editing.md).
+
+## Cómo se cargan los datos
+
+1. `GET /scans/{scan_id}/models` devuelve los diseños guardados y los enlaces prefirmados para `model.glb` y `result.json` cuando el modelo está publicado.
+2. [assetLoader.js](src/assetLoader.js) verifica el tamaño y, si el contexto ofrece Web Crypto, la huella SHA-256. Si el enlace falla por caducidad o por un error de red, solicita URLs nuevas una vez.
+3. [viewer.js](src/viewer.js) carga y representa el modelo. [navigationUi.js](src/navigationUi.js) dibuja las cotas y muestra el estado métrico. La API calcula los errores de las medidas físicas y devuelve el resultado al guardar.
+4. Las escrituras de acabados, muebles y medidas reales usan rutas autorizadas de la API local. El bucket entrega los artefactos mediante enlaces temporales de lectura. Consulta el [contrato de API](../docs/contracts/api.md) y el [de almacenamiento](../docs/contracts/storage-and-result.md).
+
+## Modo integrado en iOS
+
+`scripts/build-viewer.sh` copia el visor compilado a los [recursos de la app](../ScanIt/Sources/ScanIt/Resources/Viewer/README.txt). `WKWebView` carga esos recursos en `scanit-viewer://app/` y recibe el backend y el escaneo mediante la configuración inyectada por Swift. El puente maneja estado, miniaturas, cierre, autorización y guardado nativo. La barra superior del iPhone abre el menú lateral y la hoja inferior mantiene visible el botón **Información del modelo** al desplazarse. El joystick se oculta mientras están abiertos el menú o la hoja de información.
+
+## Comandos de desarrollo
 
 ```bash
-export SCANIT_VIEWER_ORIGINS=http://127.0.0.1:5173
-uvicorn scanit.app:create_app --factory --host 127.0.0.1 --port 8000
+npm run build       # Genera dist/ para el navegador.
+npm test            # Pruebas unitarias y de integración.
+npm run test:e2e    # Pruebas de navegador con Playwright y Chromium.
 ```
 
-## Navegación y mediciones (Task 015)
-
-Tres modos sobre el mismo visor: **Inspección** (órbita, zoom, pan; el objetivo no sale del recinto),
-**Recorrido** (primera persona dentro de la habitación: WASD/flechas o joystick táctil, arrastrar para mirar,
-limitado al suelo detectado) y **Medir** (toca dos puntos; se imanta a las esquinas detectadas). Las
-mediciones del `result.json` se dibujan sobre el modelo y se listan con su valor, su estado métrico
-(`Escala por referencia` / `Escala aproximada` / `Sin escala`), su error frente a `M_real` y sus advertencias.
-Sin escala los valores van en `u.a.`, nunca en metros. Detalle en `docs/tasks/015-navigation-3d.md`.
-No registra `M_real` (requeriría `POST` y ampliar el CORS, hoy solo `GET`).
-
-## Modo embebido (app iOS, Task 014)
-
-La app iOS carga este mismo visor, empaquetado (`scripts/build-viewer.sh`), en un `WKWebView`
-sobre el esquema `scanit-viewer://app/`. El código nativo inyecta
-`window.__SCANIT_CONFIG__ = {apiBaseUrl, scanId, embedded: true}` (tiene prioridad sobre el resto)
-y recibe los estados de carga por el handler `scanitViewer` (`src/bridge.js`). En modo embebido
-no hay formulario ni título: la vista 3D ocupa toda la pantalla, con una hoja de información
-plegable. Táctil: un dedo gira, pellizco = zoom, dos dedos = pan, doble toque = reencuadrar.
-La política de contenido que aplica la app está en `native/csp.txt`. El origen
-`scanit-viewer://app` debe incluirse en `SCANIT_VIEWER_ORIGINS` y en el CORS del bucket.
-
-## Limitaciones
-
-- **Visor fuera de la red local.** Las URLs las firma el backend, así que el visor
-  necesita alcanzar `GET /models`. La API de procesamiento solo se expone en la red
-  local de desarrollo y nunca a Internet (MVP-SCOPE §6), de modo que hoy el visor
-  funciona en esa red. Cómo servirlo desde fuera queda por decidir; no se resuelve
-  en esta task.
-- Sin registro de `M_real` desde el visor ni edición del modelo.
-- Las URLs prefirmadas duran 900 s por defecto (`SCANIT_PRESIGNED_URL_TTL_SECONDS`);
-  el visor las renueva al descargar, no mientras el modelo ya está cargado.
-- El visor carga el GLB completo en memoria; no hay carga progresiva.
+El modelo se carga completo en memoria. Las medidas sin escala se muestran en unidades arbitrarias; para interpretar medidas en metros revisa el estado métrico y compáralas con una referencia física.

@@ -12,23 +12,24 @@ import json
 import logging
 import signal
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
 import open3d as o3d
 
 from .aruco import ArucoError
-from .colmap import ColmapParams, reconstruct
+from .colmap import ColmapParams, SfmResult, reconstruct, resolve_model_mode
 from .config import Settings
 from .export import assemble_result, conversion_artifacts, export_glb, glb_extras, model_info
-from .geometry import GeometryResult, load_cloud, process_geometry
+from .geometry import GeometryResult, load_cloud, process_geometry, validate_gravity_rotation
 from .measurements import MeasurementError, build_measurements
 from .pipeline_error import PipelineError
 from .publication import PublicationError, StorageBackend, publish_job, storage_from_settings
 from .scale import cap_after_failed_precheck, estimate_scale, unscaled_result
 from .statuses import CalibrationStatus, ProcessingStatus, ReferenceDecision, ScaleSource
 from .store import JobStore
+from .structure_photos import StructurePhotoSource
 
 logger = logging.getLogger("scanit.worker")
 
@@ -100,19 +101,32 @@ def scale_stage(ctx: JobContext, colmap_workspace: Path) -> dict[str, Any]:
     return result
 
 
-def geometry_stage(ctx: JobContext, colmap_workspace: Path, scale: dict[str, Any]) -> GeometryResult:
+def geometry_settings(settings: Settings, parameters: dict[str, Any]) -> Settings:
+    """La forma explícita prevalece sobre el interruptor de los clientes anteriores."""
+    shape = parameters.get("room_shape")
+    align = shape == "rectangular" if shape is not None else parameters.get("align_walls")
+    if align is None:
+        return settings
+    return replace(settings, shell_orthogonalize_deg=settings.shell_align_switch_deg if align else 0.0)
+
+
+def geometry_stage(ctx: JobContext, colmap_workspace: Path, scale: dict[str, Any],
+                   mode: str = "detail") -> GeometryResult:
     """Geometría con Open3D (Task 009): orientación por gravedad, escala de la
-    Task 006c, limpieza, planos, esquinas y malla. Escribe `cloud.ply`,
-    `mesh.ply` y `geometry.json` en `jobs/<job_id>/geometry/`."""
+    Task 006c, limpieza, planos, habitación cerrada, esquinas y malla. Escribe `cloud.ply`,
+    `mesh.ply` (salvo en modo "structure", que no la necesita) y `geometry.json` en
+    `jobs/<job_id>/geometry/`."""
     ctx.set_status(ProcessingStatus.SCALING, "geometry")
     poses_file = colmap_workspace / "poses.json"
     if not poses_file.is_file():
         raise PipelineError("POSES_NOT_FOUND", f"No existe {poses_file}; falta la reconstrucción SfM.")
     poses = json.loads(poses_file.read_text(encoding="utf-8"))
-    points, colors, source, warnings = load_cloud(colmap_workspace, ctx.settings)
+    points, colors, source, warnings = load_cloud(colmap_workspace, ctx.settings, dense_expected=mode != "structure")
     ctx.log(f"Geometría: {len(points)} puntos ({source}); escala {scale['scale_factor']}")
     result = process_geometry(points, colors, poses["images"], ctx.store.frame_metadata(ctx.job["scan_id"]),
-                              scale["scale_factor"], ctx.settings, source, warnings)
+                              scale["scale_factor"], geometry_settings(ctx.settings, ctx.job["parameters"]), source, warnings,
+                              build_mesh=ctx.settings.geometry_build_mesh and mode != "structure",
+                              room_shape=ctx.job["parameters"].get("room_shape"))
     out = colmap_workspace.parent / "geometry"
     out.mkdir(parents=True, exist_ok=True)
     o3d.io.write_point_cloud(str(out / "cloud.ply"), result.cloud)
@@ -145,7 +159,7 @@ def measuring_stage(ctx: JobContext, colmap_workspace: Path, geometry: GeometryR
 
 
 def conversion_stage(ctx: JobContext, colmap_workspace: Path, geometry: GeometryResult,
-                     scale: dict[str, Any]) -> None:
+                     scale: dict[str, Any], mode: str = "detail") -> None:
     """GLB y `result.json` (Task 011) en `jobs/<job_id>/output/`, todavía como
     `NOT_PUBLISHED`. La publicación (Task 012) y el cierre del job van después."""
     ctx.set_status(ProcessingStatus.CONVERTING, "glb")
@@ -153,12 +167,26 @@ def conversion_stage(ctx: JobContext, colmap_workspace: Path, geometry: Geometry
     output = colmap_workspace.parent / "output"
     output.mkdir(parents=True, exist_ok=True)
     unit = geometry.spatial_result["coordinate_system"]["unit"]
-    extras = glb_extras(scan_id, job_id, unit, scale, geometry.quality["cloud_source"], geometry.transform)
-    glb = export_glb(output / "model.glb", geometry, extras)
-    ctx.log(f"GLB: {glb['primitive']}, {glb['vertex_count']} vértices, {glb['triangle_count']} triángulos")
+    extras = glb_extras(scan_id, job_id, unit, scale, geometry.quality["cloud_source"], geometry.transform, mode)
+    coordinates = geometry.spatial_result["coordinate_system"]
+    for field in ("room_shape", "plan_reference_wall_id"):
+        if field in coordinates:
+            extras["coordinate_system"][field] = coordinates[field]
+    photos = None
+    if mode != "detail" and ctx.settings.structure_photos_enabled:
+        photos = StructurePhotoSource(colmap_workspace, ctx.scan_dir / "frames", geometry.transform, ctx.settings)
+    glb = export_glb(output / "model.glb", geometry, extras, mode, structure_photos=photos)
+    if photos is not None:
+        coverage = glb["layers"][0].get("photo_coverage", {})
+        if coverage:
+            ctx.log("Fotos de estructura: " + ", ".join(f"{name} {fraction:.0%}" for name, fraction in coverage.items()))
+        else:
+            ctx.log("Fotos de estructura: cobertura insuficiente; se usaron colores planos.")
+    ctx.log(f"GLB ({mode}): " + "; ".join(f"{c['name']}: {c['primitive']}, {c['vertex_count']} vértices, "
+                                           f"{c['triangle_count']} triángulos" for c in glb["layers"]))
 
     ctx.set_status(ProcessingStatus.CONVERTING, "result_json")
-    result = assemble_result(ctx.store, ctx.settings, scan_id, job_id, model_info(scan_id, output / "model.glb"))
+    result = assemble_result(ctx.store, ctx.settings, scan_id, job_id, model_info(scan_id, output / "model.glb", mode))
     (output / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     ctx.log(f"result.json: {result['scale_source']} / {result['calibration_status']} / {result['metric_status']}; "
             f"{len(result['measurements'])} mediciones")
@@ -189,16 +217,24 @@ def colmap_pipeline(ctx: JobContext) -> None:
     mediciones (010) y GLB + `result.json` (011). Termina con el job `COMPLETED`;
     la publicación en R2 (012/012b) cierra el job."""
     params = ColmapParams.resolve(ctx.settings, ctx.job["parameters"])
+    mode = resolve_model_mode(ctx.settings, ctx.job["parameters"])
+    ctx.log(f"Modo del modelo: {mode}" + ("" if params.run_mvs else " (sin MVS: la estructura sale de la nube dispersa)"))
     frames = ctx.store.frame_metadata(ctx.job["scan_id"])
     workspace = ctx.scan_dir / "jobs" / ctx.job["job_id"] / "colmap"
+    def validate_orientation(sfm: SfmResult) -> None:
+        poses = json.loads(sfm.poses_file.read_text(encoding="utf-8"))
+        _, spread = validate_gravity_rotation(poses["images"], frames, ctx.settings)
+        ctx.log(f"Orientación: dispersión media {spread['mean_deg']:.1f}° en {spread['frames_used']} frames")
+
     ctx.set_status(ProcessingStatus.RECONSTRUCTING, "sfm")
     reconstruct(workspace, ctx.scan_dir / "frames", frames, params, ctx.log,
-                on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage))
+                on_stage=lambda stage: ctx.set_status(ProcessingStatus.RECONSTRUCTING, stage),
+                on_sfm_ready=validate_orientation)
     ctx.log(f"Reconstrucción COLMAP completada en {workspace}")
     scale = scale_stage(ctx, workspace)
-    geometry = geometry_stage(ctx, workspace, scale)
+    geometry = geometry_stage(ctx, workspace, scale, mode)
     measuring_stage(ctx, workspace, geometry)
-    conversion_stage(ctx, workspace, geometry, scale)
+    conversion_stage(ctx, workspace, geometry, scale, mode)
     publication_stage(ctx, workspace)
 
 

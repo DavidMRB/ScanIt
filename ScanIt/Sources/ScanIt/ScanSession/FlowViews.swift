@@ -7,32 +7,43 @@ struct UploadView: View {
     let onRepeatCapture: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Subida").font(.title2)
-            switch flow.step {
-            case .referenceReview(let result):
-                ReferenceCheckResultView(result: result)
-                Text("Los marcadores no aparecieron lo suficiente. Lo recomendable es repetir el recorrido; si continúas, el modelo se generará sin escala validada.")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                Button("Repetir el recorrido", action: onRepeatCapture)
-                    .buttonStyle(.borderedProminent)
-                Button("Continuar sin escala validada") { flow.continueWithoutValidatedReference() }
-                    .buttonStyle(.bordered)
-            case .failed(let failure):
-                FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
-            default:
-                ProgressView(value: Double(flow.uploadedCount), total: Double(max(flow.totalCount, 1)))
-                Text(stepText)
-                Text("Frames subidos: \(flow.uploadedCount) de \(flow.totalCount)")
-                    .font(.footnote.monospaced())
-                if let result = flow.checkResult, result.sufficient {
-                    Text("Referencia suficiente: \(result.framesWithDetections) frames con marcadores.")
-                        .font(.footnote)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ScanItHeader(subtitle: "Escanear")
+                switch flow.step {
+                case .referenceReview(let result):
+                    Eyebrow(text: "Comprobación de la referencia")
+                    ScreenTitle(title: "Revisa la referencia")
+                    ReferenceCheckResultView(result: result)
+                        .scanItCard()
+                    Text("Los marcadores no aparecieron lo suficiente. Lo recomendable es repetir el recorrido; si continúas, el modelo se generará sin escala validada.")
+                        .font(Theme.serif(.footnote))
+                        .foregroundStyle(Theme.warn)
+                    Button("Repetir el recorrido", action: onRepeatCapture)
+                        .buttonStyle(.scanItPrimary)
+                    Button("Continuar sin escala validada") { flow.continueWithoutValidatedReference() }
+                        .buttonStyle(.scanItSecondary)
+                case .failed(let failure):
+                    FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
+                default:
+                    Eyebrow(text: "Subida")
+                    ScreenTitle(title: "Subiendo tu escaneo...", subtitle: stepText)
+                    VStack(alignment: .leading, spacing: 12) {
+                        ProgressView(value: Double(flow.uploadedCount), total: Double(max(flow.totalCount, 1)))
+                            .tint(Theme.primary)
+                        Text("Frames subidos: \(flow.uploadedCount) de \(flow.totalCount)")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(Theme.muted)
+                        if let result = flow.checkResult, result.sufficient {
+                            Text("Referencia suficiente: \(result.framesWithDetections) frames con marcadores.")
+                                .font(Theme.serif(.footnote))
+                        }
+                    }
+                    .scanItCard()
                 }
             }
+            .padding()
         }
-        .padding()
     }
 
     private var stepText: String {
@@ -46,32 +57,66 @@ struct UploadView: View {
     }
 }
 
-/// Procesamiento en el backend (fase `processing`). Distingue la subida (ya
-/// terminada) del trabajo del backend y de la publicación.
+/// Procesamiento en el backend (fase `processing`), con el aspecto de «Reconstrucción 3D».
+/// Distingue la subida (ya terminada) del trabajo del backend y de la publicación. No inventa
+/// porcentajes ni tiempos: solo muestra la etapa real que informa el backend.
 struct ProcessingView: View {
     let flow: ScanProcessingFlow
     let onRepeatCapture: () -> Void
+    let onContinueCapture: () -> Void
+    let onAbandonCapture: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Procesamiento").font(.title2)
-            Text("Subida completada. El backend reconstruye el modelo; puede tardar varios minutos.")
-                .font(.footnote)
-            if case .failed(let failure) = flow.step {
-                FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
-                if let log = flow.job?.log, !log.isEmpty {
-                    ScrollView { Text(String(log.suffix(1500))).font(.caption2.monospaced()) }
-                        .frame(maxHeight: 160)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ScanItHeader(subtitle: "Escanear")
+                if let warning = flow.libraryWarning {
+                    Text(warning).font(Theme.serif(.footnote)).foregroundStyle(Theme.warn)
+                        .textSelection(.enabled)
                 }
-            } else {
-                ProgressView()
-                Text(flow.job.map { $0.processingStatus.displayLabel } ?? "Esperando al backend…")
-                if let stage = flow.job?.stage {
-                    Text("Etapa: \(stage)").font(.footnote.monospaced())
+                if case .failed(let failure) = flow.step {
+                    if failure.canContinueCapture {
+                        ScreenTitle(title: "Sigue escaneando", subtitle: failure.message)
+                        Text("Añade tomas que se solapen con las anteriores. Se conservarán las imágenes que ya capturaste.")
+                            .font(Theme.serif(.body))
+                        Button("Seguir escaneando", action: onContinueCapture)
+                            .buttonStyle(.scanItPrimary)
+                        Button("Dejar de intentarlo", action: onAbandonCapture)
+                            .buttonStyle(.scanItSecondary)
+                    } else {
+                        FlowFailureView(failure: failure, onRetry: { flow.retry() }, onRepeatCapture: onRepeatCapture)
+                    }
+                    if let log = flow.job?.log, !log.isEmpty {
+                        ScrollView { Text(String(log.suffix(1500))).font(.caption2.monospaced()) }
+                            .frame(maxHeight: 160)
+                            .scanItCard(padding: 10)
+                    }
+                } else {
+                    Eyebrow(text: "Reconstrucción en el backend")
+                    ScreenTitle(title: "Construyendo tu espacio...",
+                                subtitle: "Subida completada. El backend reconstruye el modelo; puede tardar varios minutos.")
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("FASES DEL PROCESAMIENTO")
+                            .font(Theme.serif(.caption2, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(Theme.muted)
+                        PhaseRow(state: .done, title: "Imágenes subidas",
+                                 detail: "\(flow.uploadedCount) de \(flow.totalCount) fotogramas enviados.")
+                        PhaseRow(state: .active, title: "Reconstruyendo el modelo",
+                                 detail: flow.job.map { $0.processingStatus.displayLabel } ?? "Esperando al backend…")
+                        PhaseRow(state: .pending, title: "Publicando el resultado",
+                                 detail: "Generación del modelo 3D y publicación en el almacenamiento.")
+                    }
+                    .scanItCard()
+                    if let stage = flow.job?.stage {
+                        Text("Etapa: \(stage)")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
             }
+            .padding()
         }
-        .padding()
     }
 }
 
@@ -82,21 +127,24 @@ struct FlowFailureView: View {
     let onRepeatCapture: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Error").font(.headline).foregroundStyle(.red)
+        VStack(alignment: .leading, spacing: 12) {
+            StatusChip(text: "Error", tone: .danger)
             Text(failure.message)
+                .font(Theme.serif(.body))
             if failure.retryable {
                 Button("Reintentar (reanuda la subida)", action: onRetry)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.scanItPrimary)
             }
             Button("Empezar de nuevo", action: onRepeatCapture)
-                .buttonStyle(.bordered)
+                .buttonStyle(.scanItSecondary)
         }
+        .scanItCard()
     }
 }
 
 /// Resultado (fase `result`): estado métrico, publicación y mediciones con su
 /// etiqueta. Una escala no validada nunca se presenta como validada.
+/// Estilo de «Detalle del espacio» / «Mediciones y cotas».
 struct ResultView: View {
     let flow: ScanProcessingFlow
     let onFinish: () -> Void
@@ -104,45 +152,97 @@ struct ResultView: View {
     #if os(iOS)
     @State private var viewerConfiguration: ViewerConfiguration?
     @State private var viewerError: String?
+    @State private var editingScan: SavedScan?
+    @State private var deletionAction: ScanDeletionAction?
     #endif
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Resultado").font(.title2)
+            VStack(alignment: .leading, spacing: 16) {
+                ScanItHeader(subtitle: "Detalle del espacio")
+                #if os(iOS)
+                if let entry = flow.library.scan(flow.savedScanID) {
+                    Button { editingScan = entry } label: {
+                        Label(entry.name ?? "Poner nombre al escaneo", systemImage: "pencil")
+                    }
+                    .buttonStyle(.scanItSecondary)
+                    if ScanDeletionSecurity.owns(entry), (try? ScanDeletionSecurity.hasPIN(entry)) == false {
+                        Button {
+                            deletionAction = ScanDeletionAction(scan: entry, purpose: .configurePIN)
+                        } label: {
+                            Label("Asignar PIN de borrado", systemImage: "lock")
+                        }
+                        .buttonStyle(.scanItSecondary)
+                    }
+                }
+                #endif
+                if let warning = flow.libraryWarning {
+                    Text(warning).font(Theme.serif(.footnote)).foregroundStyle(Theme.warn)
+                        .textSelection(.enabled)
+                }
                 if let response = flow.measurements {
+                    ScreenTitle(title: "Tu espacio está listo.",
+                                subtitle: "El modelo tridimensional se ha generado. Revisa el estado de la escala antes de fiarte de las medidas.")
                     MetricStatusBadge(status: response.metricStatus, calibration: response.calibrationStatus)
                     if let check = flow.checkResult, !check.sufficient {
                         Text("Continuaste tras una comprobación previa insuficiente: la escala no se considera validada.")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .font(Theme.serif(.footnote))
+                            .foregroundStyle(Theme.warn)
                     }
                     if let models = flow.models {
-                        Text("Publicación: \(Self.publicationText(models.publicationStatus))")
-                            .font(.footnote)
+                        publicationRow(models.publicationStatus)
                     }
-                    if response.measurements.isEmpty {
-                        Text("El backend no devolvió mediciones.").foregroundStyle(.secondary)
-                    }
-                    ForEach(response.measurements, id: \.measurementId) { measurement in
-                        MeasurementRow(measurement: measurement) { id, meters in
-                            await flow.registerMReal(measurementID: id, meters: meters)
-                        }
-                    }
+                    modelSection
+                    measurementsSection(response)
                 } else {
-                    Text("Sin resultado disponible.").foregroundStyle(.secondary)
+                    ScreenTitle(title: "Resultado")
+                    Text("Sin resultado disponible.").foregroundStyle(Theme.muted)
+                    modelSection
                 }
-                modelSection
                 Button("Nuevo escaneo", action: onFinish)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.scanItSecondary)
             }
             .padding()
         }
         #if os(iOS)
+        .sheet(item: $editingScan) { scan in
+            ScanNameEditor(scan: scan, library: flow.library)
+        }
+        .sheet(item: $deletionAction) { action in
+            ScanDeletionSheet(action: action, library: flow.library)
+        }
         .fullScreenCover(item: $viewerConfiguration) { configuration in
-            ViewerScreen(configuration: configuration) { viewerConfiguration = nil }
+            // La ficha ya puede usar la foto de captura. Evita una segunda
+            // renderización mientras se abre el resultado por primera vez.
+            ViewerScreen(configuration: configuration) {
+                viewerConfiguration = nil
+            }
         }
         #endif
+    }
+
+    private func publicationRow(_ status: PublicationStatus) -> some View {
+        HStack {
+            Text("Publicación").font(Theme.serif(.subheadline, weight: .semibold))
+            Spacer()
+            StatusChip(text: Self.publicationText(status), tone: status == .published ? .ok : (status == .failed ? .danger : .warn))
+        }
+        .scanItCard(padding: 12)
+    }
+
+    private func measurementsSection(_ response: MeasurementsResponse) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Mediciones").font(Theme.serif(.title3, weight: .bold))
+            if response.measurements.isEmpty {
+                Text("El backend no devolvió mediciones.").foregroundStyle(Theme.muted)
+            }
+            ForEach(response.measurements, id: \.measurementId) { measurement in
+                MeasurementRow(measurement: measurement) { id, meters in
+                    await flow.registerMReal(measurementID: id, meters: meters)
+                }
+                .scanItCard()
+            }
+        }
     }
 
     /// Visor 3D (Task 014): solo si el modelo está publicado en R2. La app no maneja URLs ni
@@ -151,27 +251,27 @@ struct ResultView: View {
     private var modelSection: some View {
         if flow.models?.publicationStatus == .published, flow.scanID != nil {
             #if os(iOS)
-            Button("Ver modelo 3D", action: openViewer)
-                .buttonStyle(.bordered)
+            Button(action: openViewer) {
+                Label("Ver modelo 3D", systemImage: "cube.transparent")
+            }
+            .buttonStyle(.scanItPrimary)
             if let viewerError {
-                Text(viewerError).font(.footnote).foregroundStyle(.red)
+                Text(viewerError).font(Theme.serif(.footnote)).foregroundStyle(Theme.danger)
             }
             #endif
         } else {
             Text("El modelo 3D no se puede abrir: todavía no está publicado en el almacenamiento (R2).")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(Theme.serif(.footnote))
+                .foregroundStyle(Theme.muted)
         }
     }
 
     #if os(iOS)
     private func openViewer() {
         viewerError = nil
-        guard let scanID = flow.scanID else { return }
+        guard let scanID = flow.scanID, let serverURL = flow.scanServerURL else { return }
         do {
-            viewerConfiguration = try ViewerConfiguration(apiBaseURL: try ScanItAPIClient().baseURL, scanID: scanID)
-        } catch ScanItAPIError.missingBaseURL {
-            viewerError = "Falta SCANIT_API_BASE_URL en el Info.plist (dirección del backend)."
+            viewerConfiguration = try ViewerConfiguration(apiBaseURL: serverURL, scanID: scanID)
         } catch {
             viewerError = "No se pudo abrir el visor: \(error)"
         }
@@ -192,31 +292,29 @@ struct MetricStatusBadge: View {
     let calibration: CalibrationStatus
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(status.displayLabel)
-                .font(.headline)
-                .foregroundStyle(color)
+        VStack(alignment: .leading, spacing: 8) {
+            StatusChip(text: status.displayLabel, tone: tone)
             switch status {
             case .validated:
                 Text("La referencia cumplió los criterios de consistencia. Esto no demuestra la precisión: compárala con medidas reales.")
-                    .font(.footnote)
             case .approximate:
                 Text("Hay una escala calculable, pero no cumplió todos los criterios de validación.")
-                    .font(.footnote)
             case .unscaled:
                 Text(calibration == .invalid
                      ? "La referencia se declaró inválida: las medidas no tienen escala."
                      : "No hay escala métrica: las medidas están en unidades arbitrarias.")
-                    .font(.footnote)
             }
         }
+        .font(Theme.serif(.footnote))
+        .foregroundStyle(Theme.muted)
+        .scanItCard()
     }
 
-    private var color: Color {
+    private var tone: ChipTone {
         switch status {
-        case .validated: return .green
-        case .approximate: return .orange
-        case .unscaled: return .red
+        case .validated: return .ok
+        case .approximate: return .warn
+        case .unscaled: return .danger
         }
     }
 }
@@ -232,25 +330,37 @@ struct MeasurementRow: View {
     @State private var message: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(measurement.label)
-            Text(valueText).font(.callout.monospaced())
-            Text("\(measurement.metricStatus.displayLabel) · confianza \(measurement.confidence)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(measurement.label).font(Theme.serif(.subheadline, weight: .semibold))
+                Spacer()
+                StatusChip(text: measurement.metricStatus.displayLabel, tone: tone)
+            }
+            Text(valueText).font(Theme.serif(.title2, weight: .bold))
+            Text("confianza \(measurement.confidence)")
+                .font(Theme.serif(.caption))
+                .foregroundStyle(Theme.muted)
             if let absolute = measurement.absoluteErrorM, let relative = measurement.relativeErrorPercent,
                let real = measurement.mReal {
                 Text(String(format: "M_real %.3f m · error %.3f m (%.2f %%)", real, absolute, relative))
-                    .font(.caption)
+                    .font(Theme.serif(.caption))
             } else if measurement.mReal != nil {
                 Text("M_real registrada; el error no se puede calcular sin escala métrica.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    .font(Theme.serif(.caption))
+                    .foregroundStyle(Theme.warn)
             }
             ForEach(measurement.warnings, id: \.code) {
-                Text("• \($0.message)").font(.caption2).foregroundStyle(.orange)
+                Text("• \($0.message)").font(Theme.serif(.caption2)).foregroundStyle(Theme.warn)
             }
             if onRegister != nil { registrationEditor }
+        }
+    }
+
+    private var tone: ChipTone {
+        switch measurement.metricStatus {
+        case .validated: return .ok
+        case .approximate: return .warn
+        case .unscaled: return .danger
         }
     }
 
@@ -259,23 +369,27 @@ struct MeasurementRow: View {
     @ViewBuilder
     private var registrationEditor: some View {
         if editing {
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
                 TextField("Medida real (m)", text: $text)
                     .keyboardType(.decimalPad)
-                    .textFieldStyle(.roundedBorder)
-                Button("Guardar") { Task { await save() } }
-                    .disabled(saving)
-                Button("Cancelar") { editing = false; message = nil }
-                    .disabled(saving)
+                    .scanItField()
+                HStack {
+                    Button("Guardar") { Task { await save() } }
+                        .buttonStyle(.scanItPrimary)
+                        .disabled(saving)
+                    Button("Cancelar") { editing = false; message = nil }
+                        .buttonStyle(.scanItSecondary)
+                        .disabled(saving)
+                }
             }
         } else {
             Button(measurement.mReal == nil ? "Registrar M_real" : "Cambiar M_real") {
                 text = measurement.mReal.map { String(format: "%.3f", $0) } ?? ""
                 editing = true
             }
-            .font(.caption)
+            .font(Theme.serif(.caption, weight: .semibold))
         }
-        if let message { Text(message).font(.caption2).foregroundStyle(.red) }
+        if let message { Text(message).font(Theme.serif(.caption2)).foregroundStyle(Theme.danger) }
     }
 
     private func save() async {

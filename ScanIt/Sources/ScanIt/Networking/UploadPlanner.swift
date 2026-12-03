@@ -23,6 +23,18 @@ enum UploadPlanner {
         return (0..<count).map { ordered[$0 * ordered.count / count] }
     }
 
+    /// Frames para la comprobación previa de la referencia: primero los de la
+    /// etapa de marcadores (zona `reference`), que son los que deben mostrarlos;
+    /// el resto del cupo se reparte por timestamp entre los demás frames, donde
+    /// los marcadores también pueden aparecer. Devuelve el orden de captura.
+    static func referenceCheckFrames(_ frames: [CandidateFrame], count: Int) -> [CandidateFrame] {
+        let reference = frames.filter { $0.zone == CaptureZone.reference }
+        let chosen = referenceCheckSubset(reference, count: count)
+        let others = frames.filter { $0.zone != CaptureZone.reference }
+        let fill = referenceCheckSubset(others, count: max(0, count - chosen.count))
+        return (chosen + fill).sorted { $0.metadata.timestamp < $1.metadata.timestamp }
+    }
+
     /// Frames pendientes (los que el backend aún no tiene) en lotes, en orden de
     /// captura. Un reintento tras un fallo de red pasa aquí los
     /// `received_frame_ids` del backend, así que no se reenvía nada ya recibido.

@@ -1,0 +1,4 @@
+# Opcional: añadir este bloque al ~/.bashrc existente de Ubuntu/WSL.
+if [ -r "$HOME/.config/scanit/r2.env" ]; then
+    source "$HOME/.config/scanit/r2.env"
+fi

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import Settings
+from .config import MODEL_MODES, Settings
 from .pipeline_error import PipelineError
 
 Log = Callable[[str], None]
@@ -33,8 +33,12 @@ JOB_PARAMETER_TYPES: dict[str, type] = {
     "mvs_max_image_size": int,
     "mvs_max_num_src_images": int,
     "mvs_geom_consistency": bool,
+    "model_mode": str,
+    "align_walls": bool,       # interruptor de la app: endereza las paredes casi perpendiculares (shell.py)
+    "room_shape": str,
 }
 MATCHERS = ("exhaustive", "sequential")
+ROOM_SHAPES = ("auto", "rectangular", "irregular")
 
 
 def validate_job_parameters(parameters: dict[str, Any]) -> None:
@@ -50,6 +54,16 @@ def validate_job_parameters(parameters: dict[str, Any]) -> None:
             raise ValueError(f"'{key}' fuera de rango")
     if parameters.get("sfm_matcher", "exhaustive") not in MATCHERS:
         raise ValueError(f"'sfm_matcher' debe ser uno de {MATCHERS}")
+    if parameters.get("model_mode", MODEL_MODES[0]) not in MODEL_MODES:
+        raise ValueError(f"'model_mode' debe ser uno de {MODEL_MODES}")
+    if parameters.get("room_shape", "auto") not in ROOM_SHAPES:
+        raise ValueError(f"'room_shape' debe ser uno de {ROOM_SHAPES}")
+
+
+def resolve_model_mode(settings: Settings, job_parameters: dict[str, Any]) -> str:
+    """Modo del modelo del job (`model_mode`) o el del servidor (`default_model_mode`)."""
+    validate_job_parameters(job_parameters)
+    return job_parameters.get("model_mode", settings.default_model_mode)
 
 
 @dataclass(frozen=True)
@@ -71,6 +85,7 @@ class ColmapParams:
     mvs_oom_retries: int
     mvs_min_image_size: int
     stage_timeout: float
+    mvs_binary: str = ""   # vacío: el mismo `binary` (ver `Settings.colmap_mvs_binary`)
 
     @classmethod
     def resolve(cls, settings: Settings, job_parameters: dict[str, Any]) -> "ColmapParams":
@@ -88,13 +103,15 @@ class ColmapParams:
             sequential_overlap=settings.sfm_sequential_overlap,
             min_registered_images=settings.min_registered_images,
             min_registered_ratio=settings.min_registered_ratio,
-            run_mvs=p.get("run_mvs", settings.mvs_enabled),
+            # La estructura sale de la nube dispersa: el MVS (lento) solo hace falta para el detalle.
+            run_mvs=p.get("run_mvs", settings.mvs_enabled and resolve_model_mode(settings, p) != "structure"),
             mvs_max_image_size=p.get("mvs_max_image_size", settings.mvs_max_image_size),
             mvs_max_num_src_images=p.get("mvs_max_num_src_images", settings.mvs_max_num_src_images),
             mvs_geom_consistency=p.get("mvs_geom_consistency", settings.mvs_geom_consistency),
             mvs_oom_retries=settings.mvs_oom_retries,
             mvs_min_image_size=settings.mvs_min_image_size,
             stage_timeout=settings.colmap_stage_timeout_seconds,
+            mvs_binary=settings.colmap_mvs_binary,
         )
 
 
@@ -107,19 +124,21 @@ class ColmapRunner:
         self.log = log
         log_dir.mkdir(parents=True, exist_ok=True)
 
-    def run(self, stage: str, command: str, args: list[str]) -> str:
+    def run(self, stage: str, command: str, args: list[str], binary: str | None = None) -> str:
         """Devuelve la salida. Falla con `COLMAP_<ETAPA>_FAILED` o
-        `COLMAP_<ETAPA>_TIMEOUT` (nunca se ignora un código de salida)."""
+        `COLMAP_<ETAPA>_TIMEOUT` (nunca se ignora un código de salida).
+        `binary` sustituye al ejecutable configurado solo en esta llamada."""
         code = stage.upper()
+        binary = binary or self.params.binary
         log_file = self.log_dir / f"{stage}.log"
-        cmd = [self.params.binary, command, *args]
+        cmd = [binary, command, *args]
         self.log(f"[{stage}] {' '.join(cmd)}")
         try:
             with log_file.open("w", encoding="utf-8") as out:
                 proc = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT,
                                       timeout=self.params.stage_timeout, check=False)
         except FileNotFoundError as exc:
-            raise PipelineError("COLMAP_NOT_FOUND", f"No se encontró el ejecutable '{self.params.binary}'.") from exc
+            raise PipelineError("COLMAP_NOT_FOUND", f"No se encontró el ejecutable '{binary}'.") from exc
         except subprocess.TimeoutExpired as exc:
             raise PipelineError(f"COLMAP_{code}_TIMEOUT",
                                 f"La etapa '{stage}' superó {self.params.stage_timeout:.0f} s.") from exc
@@ -141,7 +160,13 @@ def colmap_has_cuda(binary: str) -> bool:
     banner = (text.stdout + text.stderr)
     if "without CUDA" in banner:
         return False
-    return "with CUDA" in banner
+    if "with CUDA" in banner:
+        return True
+    # Ni "with" ni "without": el ejecutable no llegó a imprimir su cabecera (p. ej. Docker no
+    # disponible). Se informa del motivo real en vez de suponer que no hay CUDA.
+    tail = "\n".join(banner.strip().splitlines()[-8:])
+    raise PipelineError("COLMAP_BANNER_UNRECOGNIZED",
+                        f"'{binary} -h' no devolvió la cabecera de COLMAP (código {text.returncode}):\n{tail}")
 
 
 # --- SfM -------------------------------------------------------------------
@@ -321,7 +346,8 @@ def run_mvs(workspace: Path, images_dir: Path, sfm: SfmResult,
     """Undistortion, PatchMatch stereo y fusión. Requiere una build con CUDA.
     Ante falta de memoria de GPU reduce `max_image_size` a la mitad (hasta
     `mvs_oom_retries` veces); si no basta, falla con `MVS_OUT_OF_GPU_MEMORY`."""
-    if not colmap_has_cuda(params.binary):
+    binary = params.mvs_binary or params.binary
+    if not colmap_has_cuda(binary):
         raise PipelineError(
             "MVS_CUDA_UNAVAILABLE",
             "Esta build de COLMAP no tiene CUDA, por lo que PatchMatch stereo no puede ejecutarse. "
@@ -335,14 +361,16 @@ def run_mvs(workspace: Path, images_dir: Path, sfm: SfmResult,
         shutil.rmtree(dense, ignore_errors=True)
         runner.run("mvs_undistort", "image_undistorter", [
             "--image_path", str(images_dir), "--input_path", str(sfm.model_dir),
-            "--output_path", str(dense), "--output_type", "COLMAP", "--max_image_size", str(size)])
+            "--output_path", str(dense), "--output_type", "COLMAP", "--max_image_size", str(size)],
+            binary=binary)
         _write_patch_match_cfg(dense, sfm.registered_frame_ids, params.mvs_max_num_src_images)
         try:
             runner.run("mvs_patch_match", "patch_match_stereo", [
                 "--workspace_path", str(dense), "--workspace_format", "COLMAP",
                 "--PatchMatchStereo.max_image_size", str(size),
                 "--PatchMatchStereo.gpu_index", str(params.gpu_index),
-                "--PatchMatchStereo.geom_consistency", "true" if params.mvs_geom_consistency else "false"])
+                "--PatchMatchStereo.geom_consistency", "true" if params.mvs_geom_consistency else "false"],
+                binary=binary)
             break
         except PipelineError as exc:
             log_text = (runner.log_dir / "mvs_patch_match.log").read_text(encoding="utf-8", errors="replace")
@@ -361,7 +389,7 @@ def run_mvs(workspace: Path, images_dir: Path, sfm: SfmResult,
     runner.run("mvs_fusion", "stereo_fusion", [
         "--workspace_path", str(dense), "--workspace_format", "COLMAP",
         "--input_type", "geometric" if params.mvs_geom_consistency else "photometric",
-        "--output_path", str(fused)])
+        "--output_path", str(fused)], binary=binary)
     if not fused.is_file():
         raise PipelineError("MVS_NO_OUTPUT", "stereo_fusion no generó fused.ply.")
     count = ply_vertex_count(fused)
@@ -381,9 +409,10 @@ def _write_patch_match_cfg(dense: Path, frame_ids: list[str], max_src: int) -> N
 # --- Etapa completa --------------------------------------------------------
 
 def reconstruct(workspace: Path, images_dir: Path, frames: list[dict[str, Any]],
-                params: ColmapParams, log: Log, on_stage: Callable[[str], None] = lambda _: None) -> dict[str, Any]:
-    """SfM y, si `run_mvs`, MVS. Escribe `colmap_result.json` en `workspace` y
-    lo devuelve."""
+                params: ColmapParams, log: Log, on_stage: Callable[[str], None] = lambda _: None,
+                *, on_sfm_ready: Callable[[SfmResult], None] | None = None) -> dict[str, Any]:
+    """SfM, validación opcional del modelo disperso y, si `run_mvs`, MVS.
+    Escribe y devuelve `colmap_result.json`."""
     workspace.mkdir(parents=True, exist_ok=True)
     runner = ColmapRunner(params, workspace / "logs", log)
     on_stage("sfm")
@@ -394,6 +423,8 @@ def reconstruct(workspace: Path, images_dir: Path, frames: list[dict[str, Any]],
         "mvs": {"status": "skipped", "reason": "run_mvs=false"},
     }
     (workspace / "colmap_result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    if on_sfm_ready is not None:
+        on_sfm_ready(sfm)
     if params.run_mvs:
         on_stage("mvs")
         mvs = run_mvs(workspace, images_dir, sfm, runner, params, log)

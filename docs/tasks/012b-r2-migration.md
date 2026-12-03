@@ -108,6 +108,16 @@ llama `size_bytes` (no `size`) para dejar clara la unidad.
 
 ## Validación
 
+### Fecha de creación del escaneo
+
+- `backend/.venv/bin/python -m pytest -p no:cacheprovider -q backend/tests/test_publication.py -k r2_storage_never_makes`.
+  Pasó la prueba del adaptador S3 con `Metadata.created-at`.
+- Con una copia temporal de la base de datos y los artefactos de un escaneo
+  guardado, se verificó la fecha original en `GET /models`, en el `result.json`
+  regenerado y en los metadatos de ambos objetos de una publicación simulada.
+  Queda por comprobar el metadato con un bucket R2 real. La prueba no ejecuta el
+  pipeline de reconstrucción ni requiere iPhone o GPU.
+
 ```bash
 cd backend && source .venv/bin/activate && python -m pytest
 ```

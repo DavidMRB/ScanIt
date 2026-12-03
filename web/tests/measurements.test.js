@@ -15,8 +15,15 @@ describe('mediciones del result.json (contrato del backend)', () => {
     expect(wall.absoluteErrorM).toBeCloseTo(0.05);
     expect(wall.relativeErrorPercent).toBeCloseTo(1.2346, 3);
     expect(wall.points.start).toEqual([0, 0, 0]);
-    expect(list['room-height'].points).toBeNull();           // la altura no tiene extremos propios
+    expect(list['room-height'].points).toEqual({ start: [0, 0, 5], end: [0, 2.5, 5] });
     expect(list['wall-2-length'].mReal).toBeNull();
+  });
+
+  it('mantiene la altura en el panel cuando las superficies carecen de un anclaje vertical', () => {
+    const data = result('result-validated.json');
+    const ceiling = data.spatial_result.surfaces.find((surface) => surface.kind === 'ceiling');
+    ceiling.vertices = ceiling.vertices.map(([x, y, z]) => [x + 10, y, z]);
+    expect(byId(normalizeMeasurements(data))['room-height']).toMatchObject({ value: 2.5, points: null });
   });
 
   it('descarta lo que no cumple el contrato en vez de mostrar datos dudosos', () => {

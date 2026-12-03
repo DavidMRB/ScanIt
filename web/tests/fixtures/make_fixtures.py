@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "backend"))
-from scanit.export import sha256_of, write_glb  # noqa: E402
+from scanit.export import GlbLayer, sha256_of, structure_layer, write_glb, write_glb_layers  # noqa: E402
 from scanit.measurements import apply_references, build_measurements  # noqa: E402
 from scanit.statuses import CalibrationStatus as C  # noqa: E402
 from scanit.statuses import ScaleSource as S  # noqa: E402
@@ -83,6 +83,12 @@ def main():
     write_glb(OUT / "room-points.glb", points, rng.uniform(0, 1, (2000, 3)).astype(np.float32), None, None,
               dict(extras, unit="arbitrary_unit", scale_source="unscaled", metric_status="unscaled", scale_applied=False))
 
+    # Dos capas (modo "both"): estructura cerrada + detalle. Genera el visor su interruptor Estructura/Detalle.
+    spatial = spatial_result("m")
+    detail = GlbLayer("detail", v, c, n, t)
+    write_glb_layers(OUT / "room-layers.glb", [structure_layer(spatial), detail],
+                     dict(extras, model_mode="both", layers=["structure", "detail"], default_layer="structure"))
+
     references = [
         {"reference_id": "ref-1", "measurement_id": "wall-1-length", "m_real": 4.05},
         {"reference_id": "ref-2", "measurement_id": "room-height", "m_real": 2.4},
@@ -101,7 +107,7 @@ def main():
     }
     for name, body in outputs.items():
         (OUT / name).write_text(json.dumps(body, indent=2))
-    manifest = {name: sha256_of(OUT / name) for name in ("room-mesh.glb", "room-points.glb")}
+    manifest = {name: sha256_of(OUT / name) for name in ("room-mesh.glb", "room-points.glb", "room-layers.glb")}
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print("fixtures generadas:", sorted(outputs), manifest)
 

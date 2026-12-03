@@ -123,19 +123,25 @@ def build_measurements(spatial_result: dict[str, Any], scale_source: ScaleSource
         if seg["kind"] != "wall_base":
             continue
         wall = seg["surface_ids"][0]
-        observed = seg.get("endpoints") == "observed_extent"
+        endpoints = seg.get("endpoints")
+        observed = endpoints in ("observed_extent", "inferred")
         out.append(ctx.build(
             f"{wall}-length", "length", f"Longitud de {wall}", _distance(seg["start"], seg["end"]),
             "low" if observed else "high",
             {"points": {"start": seg["start"], "end": seg["end"]}, "surface_ids": [wall], "segment_id": seg["id"]},
-            ["endpoints=observed_extent: la pared no tiene dos esquinas detectadas"] if observed else None))
+            [f"endpoints={endpoints}: " + ("la pared no tiene dos esquinas detectadas" if endpoints == "observed_extent"
+                                          else "la pared o una esquina vecina se infirió al cerrar la habitación")]
+            if observed else None))
 
     surfaces = {s["id"]: s for s in spatial_result["surfaces"]}
     if "floor-1" in surfaces and "ceiling-1" in surfaces:
         floor_y = surfaces["floor-1"]["vertices"][0][1]
         ceiling_y = surfaces["ceiling-1"]["vertices"][0][1]
-        out.append(ctx.build("room-height", "height", "Altura (suelo a techo)", abs(ceiling_y - floor_y), "high",
-                             {"points": None, "surface_ids": ["floor-1", "ceiling-1"]}))
+        inferred = [i for i in ("floor-1", "ceiling-1") if surfaces[i].get("inferred")]
+        out.append(ctx.build("room-height", "height", "Altura (suelo a techo)", abs(ceiling_y - floor_y),
+                             "low" if inferred else "high",
+                             {"points": None, "surface_ids": ["floor-1", "ceiling-1"]},
+                             [f"{', '.join(inferred)} se infirió: la altura es aproximada"] if inferred else None))
 
     corners = [p for p in spatial_result["measurement_points"] if p["id"].endswith("-floor")]
     if len(corners) == 4:

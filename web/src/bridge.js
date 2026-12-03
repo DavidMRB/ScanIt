@@ -1,9 +1,7 @@
 /**
- * Puente hacia la app iOS. Solo SALE información (estado de carga) hacia el
- * `WKScriptMessageHandler` llamado `scanitViewer`; el código nativo no llama a
- * funciones del visor (la configuración se inyecta al cargar la página). Los
- * mensajes llevan únicamente textos de estado propios del visor: nunca URLs
- * prefirmadas ni datos del modelo.
+ * Puente hacia la app iOS por `scanitViewer`. Envía estados de carga y,
+ * cuando la app la solicita, una miniatura JPEG de la vista del modelo.
+ * La configuración se inyecta al cargar la página.
  *
  * Fuera de la app (navegador normal) no hace nada.
  *
@@ -21,7 +19,12 @@ export function createNativeBridge(win) {
   return {
     available: Boolean(handler),
     ready: () => post({ type: 'ready' }),
+    closeViewer: () => post({ type: 'closeViewer' }),
+    authorizeViewer: () => post({ type: 'authorizeViewer' }),
     /** @param {'idle'|'loading'|'loaded'|'error'} state @param {string} message */
     state: (state, message) => post({ type: 'state', state, message }),
+    /** @param {string} jpeg */
+    thumbnail: (jpeg) => post({ type: 'thumbnail', jpeg }),
+    finishes: (surfaces) => post({ type: 'finishes', surfaces }),
   };
 }

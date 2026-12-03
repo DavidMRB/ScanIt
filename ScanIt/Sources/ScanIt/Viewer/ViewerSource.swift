@@ -41,13 +41,23 @@ struct ViewerConfiguration: Sendable, Equatable {
         return origin
     }
 
+    private var finishPreferencesKey: String { "scanit.finish.\(apiBaseURL.absoluteString)/\(scanID)" }
+
+    func saveFinishes(_ data: Data) {
+        UserDefaults.standard.set(data, forKey: finishPreferencesKey)
+    }
+
     /// Script que se ejecuta al inicio del documento y define `window.__SCANIT_CONFIG__`
     /// (lo lee `web/src/config.js`). Se serializa como JSON, no se interpola texto.
-    func injectionScript() -> String {
+    func injectionScript(captureThumbnail: Bool = false) -> String {
+        let preferences = UserDefaults.standard.data(forKey: finishPreferencesKey)
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let object: [String: Any] = [
             "apiBaseUrl": apiBaseURL.absoluteString,
             "scanId": scanID,
             "embedded": true,
+            "captureThumbnail": captureThumbnail,
+            "finishPreferences": preferences,
         ]
         // JSONSerialization no falla con diccionarios de cadenas y booleanos.
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
@@ -68,7 +78,11 @@ enum ViewerLoadState: String, Sendable {
 /// Mensajes que el visor web envía al código nativo (`web/src/bridge.js`).
 enum ViewerBridgeMessage: Equatable, Sendable {
     case ready
+    case closeViewer
+    case authorizeViewer
     case state(ViewerLoadState, message: String)
+    case thumbnail(Data)
+    case finishes(Data)
 
     /// Interpreta `WKScriptMessage.body`; descarta cualquier forma inesperada.
     static func parse(_ body: Any) -> ViewerBridgeMessage? {
@@ -76,9 +90,27 @@ enum ViewerBridgeMessage: Equatable, Sendable {
         switch type {
         case "ready":
             return .ready
+        case "closeViewer":
+            return .closeViewer
+        case "authorizeViewer":
+            return .authorizeViewer
         case "state":
             guard let raw = dictionary["state"] as? String, let state = ViewerLoadState(rawValue: raw) else { return nil }
             return .state(state, message: (dictionary["message"] as? String) ?? "")
+        case "thumbnail":
+            let limit = ScanLibrary.maximumThumbnailBytes
+            guard let jpeg = dictionary["jpeg"] as? String, jpeg.utf8.count <= ((limit + 2) / 3) * 4,
+                  let data = Data(base64Encoded: jpeg), data.count <= limit, data.starts(with: [0xff, 0xd8, 0xff])
+            else { return nil }
+            return .thumbnail(data)
+        case "finishes":
+            guard let surfaces = dictionary["surfaces"] as? [String: [String: String]],
+                  surfaces.allSatisfy({ id, values in
+                      ViewerConfiguration.isValidScanID(id) && Set(values.keys) == ["color", "texture"]
+                          && (values["color"] ?? "").utf8.count <= 7 && (values["texture"] ?? "").utf8.count <= 32
+                  }), let data = try? JSONSerialization.data(withJSONObject: surfaces), data.count <= 32768
+            else { return nil }
+            return .finishes(data)
         default:
             return nil
         }

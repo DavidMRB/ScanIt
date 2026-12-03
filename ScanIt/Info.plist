@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>ScanIt usa la cámara para capturar la habitación y generar su modelo 3D.</string>
+	<string>ScanIt usa la cámara para capturar el espacio y leer el código de autorización.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>ScanIt usa Face ID para confirmar que autorizas cambios en tus escaneos.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>ScanIt envía los frames al backend de procesamiento en tu red local.</string>
 	<!-- Solo desarrollo: permite HTTP hacia direcciones de la red local (IP privada o .local). -->

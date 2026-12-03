@@ -2,32 +2,113 @@ import SwiftUI
 
 /// Revisión local de los frames aceptados antes de subirlos (fase `review`).
 /// No hay captura manual: solo se confirma o se descarta el recorrido entero.
+/// Estilo del diseño «Resultado del escaneo» (ficha con tiles y acciones al final).
 struct ReviewView: View {
     let frames: [CandidateFrame]
     let decision: ReferenceDecision?
-    let onConfirm: () -> Void
+    let previousAttemptFrameCount: Int?
+    let onConfirm: (ModelMode, RoomShape) -> Void
+    let onContinueCapture: (() -> Void)?
     let onDiscard: () -> Void
+
+    @State private var mode: ModelMode
+    @State private var roomShape: RoomShape
+
+    init(frames: [CandidateFrame], decision: ReferenceDecision?, previousAttemptFrameCount: Int? = nil,
+         mode: ModelMode = .default, roomShape: RoomShape = .auto,
+         onConfirm: @escaping (ModelMode, RoomShape) -> Void, onContinueCapture: (() -> Void)? = nil,
+         onDiscard: @escaping () -> Void) {
+        self.frames = frames
+        self.decision = decision
+        self.previousAttemptFrameCount = previousAttemptFrameCount
+        self.onConfirm = onConfirm
+        self.onContinueCapture = onContinueCapture
+        self.onDiscard = onDiscard
+        _mode = State(initialValue: mode)
+        _roomShape = State(initialValue: roomShape)
+    }
 
     /// Miniaturas mostradas (repartidas por timestamp).
     private let thumbnailCount = 12
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Revisión").font(.title2)
-                Text("Frames aceptados: \(frames.count) · \(Self.sizeText(frames))")
-                ForEach(zoneSummary, id: \.zone) { entry in
-                    Text("\(entry.zone): \(entry.count)").font(.footnote.monospaced())
-                }
-                referenceNotice
+            VStack(alignment: .leading, spacing: 16) {
+                ScanItHeader(subtitle: "Escanear")
+                StatusChip(text: "Recorrido terminado", tone: .ok)
+                ScreenTitle(title: "Revisión",
+                            subtitle: "Comprueba la captura antes de subirla y procesarla.")
+                summaryCard
                 thumbnails
-                Button("Subir y procesar", action: onConfirm)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(frames.isEmpty)
-                Button("Descartar y repetir el recorrido", role: .destructive, action: onDiscard)
-                    .buttonStyle(.bordered)
+                referenceNotice
+                modePicker
+                    .scanItCard()
+                if let previousAttemptFrameCount, frames.count <= previousAttemptFrameCount {
+                    Text("Vuelve a la cámara y añade al menos una toma para volver a comprobar la captura.")
+                        .font(Theme.serif(.footnote))
+                        .foregroundStyle(Theme.warn)
+                }
+                Button { onConfirm(mode, roomShape) } label: {
+                    Label("Comprobar y procesar", systemImage: "icloud.and.arrow.up")
+                }
+                .buttonStyle(.scanItPrimary)
+                .disabled(frames.count <= (previousAttemptFrameCount ?? 0))
+                if let onContinueCapture {
+                    Button("Volver a la cámara", action: onContinueCapture)
+                        .buttonStyle(.scanItSecondary)
+                }
+                Button(previousAttemptFrameCount == nil ? "Descartar y repetir el recorrido" : "Dejar de intentarlo",
+                       role: .destructive, action: onDiscard)
+                    .buttonStyle(.scanItDestructive)
             }
             .padding()
+        }
+    }
+
+    /// Ficha técnica de la captura: total, tamaño y frames por zona.
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Ficha de captura").font(Theme.serif(.title3, weight: .bold))
+            HStack(spacing: 10) {
+                StatTile(label: "Frames aceptados", value: "\(frames.count)")
+                StatTile(label: "Tamaño", value: Self.sizeText(frames))
+            }
+            ForEach(zoneSummary, id: \.zone) { entry in
+                HStack {
+                    Text(CaptureZone.displayName(entry.zone))
+                    Spacer()
+                    Text("\(entry.count)").font(.footnote.monospaced())
+                }
+                .font(Theme.serif(.subheadline))
+            }
+            Text("Los sectores indican hacia dónde apuntaba el iPhone (porciones de 360°), no paredes.")
+                .font(Theme.serif(.caption))
+                .foregroundStyle(Theme.muted)
+        }
+        .scanItCard()
+    }
+
+    /// Qué modelo 3D se genera: la estructura es la vista por defecto y la más rápida.
+    private var modePicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Modelo 3D").font(Theme.serif(.headline, weight: .bold))
+            Picker("Modelo 3D", selection: $mode) {
+                ForEach(ModelMode.allCases) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(mode.summary)
+                .font(Theme.serif(.footnote))
+                .foregroundStyle(Theme.muted)
+            Text("Forma de la habitación").font(Theme.serif(.subheadline, weight: .semibold))
+            Picker("Forma de la habitación", selection: $roomShape) {
+                ForEach(RoomShape.allCases) { shape in Text(shape.title).tag(shape) }
+            }
+            .pickerStyle(.menu)
+            Text(roomShape.summary)
+                .font(Theme.serif(.footnote))
+                .foregroundStyle(Theme.muted)
         }
     }
 
@@ -36,11 +117,12 @@ struct ReviewView: View {
         switch decision {
         case .useReference:
             Text("Antes de cerrar se comprobará que los marcadores aparecen lo suficiente.")
-                .font(.footnote)
+                .font(Theme.serif(.footnote))
+                .foregroundStyle(Theme.muted)
         case .deferReference:
             Text("Sin referencia: las mediciones serán aproximadas o sin escala.")
-                .font(.footnote)
-                .foregroundStyle(.orange)
+                .font(Theme.serif(.footnote))
+                .foregroundStyle(Theme.warn)
         case nil:
             EmptyView()
         }
@@ -64,16 +146,16 @@ struct ReviewView: View {
     /// `AsyncImage` carga los JPEG fuera del hilo principal.
     private var thumbnails: some View {
         let sample = UploadPlanner.referenceCheckSubset(frames, count: thumbnailCount)
-        return ScrollView(.horizontal) {
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 ForEach(sample, id: \.metadata.frameID) { frame in
                     AsyncImage(url: frame.imageURL) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
-                        Color.gray.opacity(0.2)
+                        Theme.tile
                     }
                     .frame(width: 96, height: 72)
-                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }
         }

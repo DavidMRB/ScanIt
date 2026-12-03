@@ -8,23 +8,31 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, File, Form, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
-from . import aruco, reference_check
+from . import aruco, aruco_sheet, reference_check
 from .colmap import validate_job_parameters
 from .config import Settings
+from .deletion import authorize_deletion, parse_public_key
+from .edit_auth import approve_session, browser_session, require_edit_permission, start_session
 from .errors import ApiError, bad_request, conflict, install_error_handlers, not_found
 from .measurements import apply_references
-from .publication import (StorageBackend, current_artifacts, refresh_result, storage_from_settings,
+from .publication import (PublicationError, StorageBackend, current_artifacts, delete_publication, refresh_result, storage_from_settings,
                           with_presigned_urls)
 from .schemas import (
     FrameBatchMetadata,
     FrameBatchResponse,
+    EditApproval,
+    FinishDesign,
+    FinishDesignUpdate,
+    FurnitureDesign,
+    FurnitureDesignUpdate,
     JobResponse,
     MeasurementReference,
     MeasurementReferenceCreate,
@@ -32,6 +40,7 @@ from .schemas import (
     MetricReferenceRequest,
     ModelsResponse,
     ProcessRequest,
+    PublicationDeleteProof,
     ReferenceCheckRequest,
     ReferenceCheckResponse,
     ScanCreate,
@@ -102,10 +111,43 @@ def _job_response(job: dict[str, Any]) -> JobResponse:
 router = APIRouter()
 
 
+@router.get("/health")
+def health(request: Request) -> dict[str, str]:
+    """Comprobación de conectividad para la app ("Probar conexión"). No toca el disco
+    ni R2: solo confirma que la API responde. Con la base de datos inaccesible, lanza
+    el error 500 explícito en vez de responder `ok`."""
+    _store(request).ping()
+    return {"status": "ok", "service": "scanit-api", "version": request.app.version}
+
+
+@router.get("/calibration-board/sheet.pdf", response_class=Response,
+            responses={200: {"content": {"application/pdf": {}}}})
+def calibration_board_sheet(
+    request: Request,
+    marker_side_m: Annotated[float | None, Query(gt=0, allow_inf_nan=False,
+                                                 description="Lado del cuadrado negro, en metros")] = None,
+    paper: Annotated[Literal["letter", "a4"] | None, Query(description="Tamaño de papel")] = None,
+) -> Response:
+    """Hoja imprimible de la ScanIt Calibration Board (un marcador por página, a tamaño
+    real). No depende de ningún escaneo: la definición de la board es reutilizable; la
+    escala no (spec 03)."""
+    settings = _settings(request)
+    sheet = aruco_sheet.SheetRequest.from_settings(settings, marker_side_m, paper)
+    try:
+        pdf = aruco_sheet.build_sheet(sheet, settings)
+    except aruco_sheet.SheetError as exc:
+        raise bad_request(exc.error_code, exc.message, exc.details) from exc
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="{aruco_sheet.sheet_filename(sheet)}"',
+        "Cache-Control": "no-store",
+    })
+
+
 @router.post("/scans", response_model=ScanResponse, status_code=201)
 def create_scan(body: ScanCreate, request: Request) -> ScanResponse:
     store = _store(request)
-    scan = store.create_scan(body.device_model, body.ios_version, body.capture_method.value)
+    key = parse_public_key(body.deletion_public_key) if body.deletion_public_key is not None else None
+    scan = store.create_scan(body.device_model, body.ios_version, body.capture_method.value, key)
     logger.info("Escaneo creado: %s", scan["scan_id"])
     return _scan_response(store, scan)
 
@@ -352,6 +394,37 @@ def add_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, re
     return reference
 
 
+@router.post("/scans/{scan_id}/measurements/reference", response_model=MeasurementsResponse, status_code=201,
+             dependencies=[Depends(require_edit_permission)])
+def save_viewer_measurement_reference(scan_id: str, body: MeasurementReferenceCreate, request: Request,
+                                      background: BackgroundTasks) -> MeasurementsResponse:
+    """El visor registra una referencia física para una cota ya calculada."""
+    store = _store(request)
+    scan = _scan_or_404(store, scan_id)
+    if not any(m["measurement_id"] == body.measurement_id for m in store.list_measurements(scan_id)):
+        raise not_found("MEASUREMENT_NOT_FOUND", "No existe esa medición en el escaneo.")
+    add_measurement_reference(scan_id, body, request, background)
+    return _measurements_response(store, scan)
+
+
+@router.delete("/scans/{scan_id}/publication")
+def remove_publication(scan_id: str, proof: PublicationDeleteProof, request: Request) -> dict[str, PublicationStatus]:
+    store, settings = _store(request), _settings(request)
+    _scan_or_404(store, scan_id)
+    authorize_deletion(store, scan_id, proof, settings.deletion_proof_lifetime_seconds)
+    job = store.completed_job(scan_id)
+    if job is None:
+        raise conflict("MODEL_NOT_READY", "El escaneo aún no tiene un job completado.")
+    storage = request.app.state.storage
+    if storage is None:
+        raise ApiError(503, "STORAGE_NOT_CONFIGURED", "Este backend no tiene Cloudflare R2 configurado.")
+    try:
+        delete_publication(store, settings, scan_id, job["job_id"], storage)
+    except PublicationError as exc:
+        raise ApiError(502, exc.error_code, exc.message) from exc
+    return {"publication_status": PublicationStatus.NOT_PUBLISHED}
+
+
 @router.get("/scans/{scan_id}/models", response_model=ModelsResponse)
 def get_models(scan_id: str, request: Request) -> ModelsResponse:
     """Artefactos del job, identificados por `storage_key`. Si el escaneo está
@@ -374,8 +447,113 @@ def get_models(scan_id: str, request: Request) -> ModelsResponse:
     publication = store.get_publication(scan_id)
     error = publication and publication["error_code"] and {
         "error_code": publication["error_code"], "message": publication["error_message"]}
-    return ModelsResponse(scan_id=scan_id, publication_status=status, job_id=job["job_id"],
-                          artifacts=artifacts, publication_error=error or None)
+    return ModelsResponse(scan_id=scan_id, created_at=scan["created_at"], publication_status=status, job_id=job["job_id"],
+                          artifacts=artifacts, publication_error=error or None,
+                          finish_design=FinishDesign.model_validate(store.get_finish_design(scan_id, job["job_id"])),
+                          furniture_design=FurnitureDesign.model_validate(store.get_furniture_design(scan_id, job["job_id"])))
+
+
+@router.post("/scans/{scan_id}/edit-sessions")
+def create_edit_session(scan_id: str, request: Request, response: Response) -> dict[str, Any]:
+    _scan_or_404(_store(request), scan_id)
+    response.headers["Cache-Control"] = "no-store"
+    return start_session(scan_id, request)
+
+
+@router.get("/scans/{scan_id}/edit-sessions/{session_id}")
+def edit_session_status(scan_id: str, session_id: str, request: Request, response: Response) -> dict[str, Any]:
+    session = browser_session(scan_id, request)
+    if session_id != session["session_id"]:
+        raise not_found("EDIT_SESSION_NOT_FOUND", "La sesión de edición no existe.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"approved": bool(session["approved"]), "expires_at": session["expires_at"]}
+
+
+@router.post("/scans/{scan_id}/edit-sessions/{session_id}/approve", status_code=204)
+def confirm_edit_session(scan_id: str, session_id: str, body: EditApproval, request: Request) -> Response:
+    approve_session(scan_id, session_id, body.signature, request)
+    return Response(status_code=204)
+
+
+def _editable_geometry(scan_id: str, job_id: str, request: Request) -> dict[str, Any]:
+    store = _store(request)
+    _scan_or_404(store, scan_id)
+    job = store.completed_job(scan_id)
+    if job is None:
+        raise not_found("MODEL_NOT_READY", "El escaneo todavía no tiene un modelo procesado.")
+    if job["job_id"] != job_id:
+        raise conflict("FINISH_DESIGN_CONFLICT", "El modelo cambió. Recárgalo para consultar el diseño actual.")
+    if job["parameters"].get("model_mode") not in {"structure", "both"}:
+        raise conflict("STRUCTURE_NOT_AVAILABLE", "El escaneo no tiene una capa de Estructura.")
+    path = _settings(request).scan_dir(scan_id) / "jobs" / job_id / "output" / "result.json"
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        return result["spatial_result"]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise conflict("FINISH_GEOMETRY_UNAVAILABLE", "No se pudieron leer las superficies del escaneo.") from exc
+
+
+@router.put("/scans/{scan_id}/finishes", response_model=FinishDesign, dependencies=[Depends(require_edit_permission)])
+def save_finishes(scan_id: str, body: FinishDesignUpdate, request: Request) -> FinishDesign:
+    geometry = _editable_geometry(scan_id, body.job_id, request)
+    supported = {surface["id"] for surface in geometry["surfaces"]}
+    unknown = body.surfaces.keys() - supported
+    if unknown:
+        raise bad_request("UNKNOWN_FINISH_SURFACE", f"El escaneo no contiene estas superficies: {', '.join(sorted(unknown))}.")
+    surfaces = {sid: finish.model_dump() for sid, finish in body.surfaces.items() if finish.texture or finish.color}
+    revision = _store(request).save_finish_design(scan_id, body.job_id, body.revision, surfaces)
+    if revision is None:
+        raise conflict("FINISH_DESIGN_CONFLICT", "Otro visor guardó cambios. Recarga el escaneo para consultar el diseño actual.")
+    return FinishDesign(revision=revision, surfaces=surfaces)
+
+
+def _in_floor(x: float, z: float, polygon: list) -> bool:
+    inside = False
+    for (x1, _, z1), (x2, _, z2) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (z1 > z) != (z2 > z) and x < (x2 - x1) * (z - z1) / (z2 - z1) + x1:
+            inside = not inside
+    return inside
+
+
+@router.put("/scans/{scan_id}/furniture", response_model=FurnitureDesign, dependencies=[Depends(require_edit_permission)])
+def save_furniture(scan_id: str, body: FurnitureDesignUpdate, request: Request) -> FurnitureDesign:
+    geometry = _editable_geometry(scan_id, body.job_id, request)
+    floor = next((surface["vertices"] for surface in geometry["surfaces"] if surface.get("kind") == "floor"), [])
+    if geometry.get("coordinate_system", {}).get("unit") != "m" or len(floor) < 3:
+        raise conflict("METRIC_FLOOR_REQUIRED", "Colocar muebles requiere un suelo con escala métrica.")
+    settings = _settings(request)
+    if len(body.objects) > settings.furniture_max_items or len({item.item_id for item in body.objects}) != len(body.objects):
+        raise bad_request("INVALID_FURNITURE_LAYOUT", "Hay demasiados muebles o hay identificadores repetidos.")
+    for item in body.objects:
+        if not _in_floor(item.x, item.z, floor):
+            raise bad_request("FURNITURE_OUTSIDE_FLOOR", "Coloca el punto de apoyo de los muebles dentro del piso.")
+        if max(item.width_m, item.depth_m, item.height_m) > settings.furniture_max_dimension_m:
+            raise bad_request("FURNITURE_SIZE_LIMIT", f"Las dimensiones no pueden superar {settings.furniture_max_dimension_m:g} m.")
+    revision = _store(request).save_furniture_design(scan_id, body.job_id, body.revision,
+                                                   [item.model_dump() for item in body.objects])
+    if revision is None:
+        raise conflict("FURNITURE_DESIGN_CONFLICT", "Otro visor guardó una distribución. Recarga el escaneo para consultarla.")
+    return FurnitureDesign(revision=revision, objects=body.objects)
+
+
+class ViewerCORS:
+    """Limita las escrituras del visor a las rutas de edición habilitadas."""
+
+    def __init__(self, app, *, origins, max_age):
+        options = {"allow_origins": list(origins), "allow_credentials": False, "max_age": max_age}
+        self.read = CORSMiddleware(app, **options, allow_methods=["GET"])
+        self.finish = CORSMiddleware(app, **options, allow_methods=["GET", "PUT"], allow_headers=["Authorization", "Content-Type"])
+        self.edit = CORSMiddleware(app, **options, allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+
+    async def __call__(self, scope, receive, send):
+        middleware = self.read
+        if scope["type"] == "http":
+            path = scope["path"]
+            if re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/(finishes|furniture)", path):
+                middleware = self.finish
+            elif re.fullmatch(r"/scans/[A-Za-z0-9_-]{1,64}/(edit-sessions(/[0-9a-f]{32})?|measurements/reference)", path):
+                middleware = self.edit
+        await middleware(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, storage: StorageBackend | None = None) -> FastAPI:
@@ -390,11 +568,9 @@ def create_app(settings: Settings | None = None, storage: StorageBackend | None 
     app.state.store = JobStore(settings.db_path, settings.max_job_log_chars)
     install_error_handlers(app)
     if settings.viewer_origins:
-        # El visor web (otro origen) consulta `GET /models` desde el navegador. Solo
-        # lectura y solo desde los orígenes configurados; nunca `*` ni credenciales.
+        # Acceso del navegador desde los orígenes configurados, sin comodines ni credenciales.
         if any("*" in origin for origin in settings.viewer_origins):
             raise ValueError("SCANIT_VIEWER_ORIGINS no admite comodines.")
-        app.add_middleware(CORSMiddleware, allow_origins=list(settings.viewer_origins), allow_methods=["GET"],
-                           allow_headers=[], allow_credentials=False, max_age=settings.cors_max_age_seconds)
+        app.add_middleware(ViewerCORS, origins=settings.viewer_origins, max_age=settings.cors_max_age_seconds)
     app.include_router(router)
     return app

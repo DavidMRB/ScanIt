@@ -49,11 +49,11 @@ class FakeStorage:
         self.fail_upload, self.fail_verify = set(fail_upload), set(fail_verify)
         self.signed = 0
 
-    def upload(self, key, local_path, content_type):
+    def upload(self, key, local_path, content_type, *, created_at=None):
         self.calls.append(("upload", key))
         if key.rsplit("/", 1)[-1] in self.fail_upload:
             raise ConnectionError(f"red caída hacia {ENDPOINT}/{BUCKET}/{key}")
-        self.objects[key] = {"data": Path(local_path).read_bytes(), "content_type": content_type}
+        self.objects[key] = {"data": Path(local_path).read_bytes(), "content_type": content_type, "created_at": created_at}
 
     def verify(self, key, size_bytes):
         self.calls.append(("verify", key))
@@ -106,6 +106,8 @@ def test_publish_uploads_and_verifies_the_glb_before_result_json(completed):
     assert fake.objects[model_key]["data"] == (output / MODEL_NAME).read_bytes()
 
     published = uploaded_result(fake, scan_id)
+    assert published["created_at"] == store.get_scan(scan_id)["created_at"]
+    assert all(obj["created_at"] == published["created_at"] for obj in fake.objects.values())
     assert published["publication_status"] == "PUBLISHED"
     assert published["model"]["storage_key"] == model_key and "path" not in published["model"]
     assert json.loads((output / RESULT_NAME).read_text()) == published          # la copia local coincide
@@ -375,6 +377,39 @@ def test_settings_from_environment(monkeypatch, tmp_path):
     assert loaded.presigned_url_ttl_seconds == 600 and loaded.data_dir == tmp_path
 
 
+def test_mvs_enabled_from_environment(monkeypatch):
+    monkeypatch.delenv("SCANIT_MVS_ENABLED", raising=False)
+    assert Settings.from_env().mvs_enabled is True
+    monkeypatch.setenv("SCANIT_MVS_ENABLED", "false")
+    assert Settings.from_env().mvs_enabled is False
+    monkeypatch.setenv("SCANIT_MVS_ENABLED", "TRUE")
+    assert Settings.from_env().mvs_enabled is True
+    monkeypatch.setenv("SCANIT_MVS_ENABLED", "quiza")
+    with pytest.raises(ValueError, match="SCANIT_MVS_ENABLED"):
+        Settings.from_env()
+
+
+def test_default_model_mode_from_environment(monkeypatch):
+    monkeypatch.delenv("SCANIT_MODEL_MODE", raising=False)
+    assert Settings.from_env().default_model_mode == "structure"
+    monkeypatch.setenv("SCANIT_MODEL_MODE", "both")
+    assert Settings.from_env().default_model_mode == "both"
+    monkeypatch.setenv("SCANIT_MODEL_MODE", "todo")
+    with pytest.raises(ValueError, match="SCANIT_MODEL_MODE"):
+        Settings.from_env()
+
+
+def test_colmap_binary_from_environment(monkeypatch):
+    monkeypatch.delenv("SCANIT_COLMAP_BINARY", raising=False)
+    assert Settings.from_env().colmap_binary == "colmap"
+    monkeypatch.setenv("SCANIT_COLMAP_BINARY", "/opt/colmap-docker.sh")
+    assert Settings.from_env().colmap_binary == "/opt/colmap-docker.sh"
+    monkeypatch.delenv("SCANIT_COLMAP_MVS_BINARY", raising=False)
+    assert Settings.from_env().colmap_mvs_binary == ""
+    monkeypatch.setenv("SCANIT_COLMAP_MVS_BINARY", "/opt/colmap-mvs.sh")
+    assert Settings.from_env().colmap_mvs_binary == "/opt/colmap-mvs.sh"
+
+
 def test_cors_rules_are_read_only_and_never_wildcard():
     assert cors_rules(("https://viewer.example",), 600) == [{
         "AllowedOrigins": ["https://viewer.example"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["Range"],
@@ -455,12 +490,13 @@ def test_r2_storage_never_makes_the_bucket_public(tmp_path):
     storage = R2Storage(BUCKET, ENDPOINT, ACCESS_KEY, SECRET_KEY, client=client)
     local = tmp_path / "m.glb"
     local.write_bytes(b"x")
-    storage.upload("k", local, GLB_CONTENT_TYPE)
+    storage.upload("k", local, GLB_CONTENT_TYPE, created_at="2026-11-30T08:02:33+00:00")
     storage.apply_cors(("https://viewer.example",), 60)
     storage.presigned_get_url("k", 60)
     called = {c[0] for c in client.mock_calls}
     assert called == {"upload_file", "put_bucket_cors", "generate_presigned_url"}   # sin ACL, política ni acceso público
     assert "ACL" not in client.upload_file.call_args.kwargs["ExtraArgs"]
+    assert client.upload_file.call_args.kwargs["ExtraArgs"]["Metadata"] == {"created-at": "2026-11-30T08:02:33+00:00"}
     assert client.generate_presigned_url.call_args.kwargs["HttpMethod"] == "GET"
 
 
@@ -473,6 +509,7 @@ def test_full_publication_over_the_s3_api(completed, s3):
     by_name = {a["name"]: a for a in models["artifacts"]}
     assert requests.get(by_name[MODEL_NAME]["url"], timeout=10).content == (output / MODEL_NAME).read_bytes()
     remote = requests.get(by_name[RESULT_NAME]["url"], timeout=10).json()
+    assert models["created_at"] == remote["created_at"] == store.get_scan(scan_id)["created_at"]
     assert remote["publication_status"] == "PUBLISHED" and remote["model"]["storage_key"] == by_name[MODEL_NAME]["storage_key"]
     assert "X-Amz" not in json.dumps(remote)
     # Falla simulada del servicio: el estado queda FAILED y no se publica nada nuevo.

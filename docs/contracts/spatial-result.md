@@ -15,6 +15,13 @@ Representar el resultado geométrico producido por fotogrametría.
 - El origen, la orientación y la conversión aplicada deben quedar registrados
   en `coordinate_system`.
 
+En jobs que declaran `room_shape`, la transformación completa es
+`p_scanit = scale_factor * H @ G @ p_colmap + translation`. `G` orienta según la
+gravedad y `H` rota alrededor de Y para alinear la pared de referencia con +X.
+`coordinate_system.plan_reference_wall_id` identifica la pared utilizada si
+existe. El GLB usa las mismas posiciones que el resultado. En artefactos
+anteriores, la vista de planta y las UV de acabados se alinean en el visor.
+
 ```json
 {
   "schema_version": "1.0",
@@ -45,6 +52,30 @@ Los vértices de una superficie completa y los puntos de medición deben
 conservarse en el mismo sistema de coordenadas. Una habitación no rectangular
 se representa mediante varias paredes o segmentos; nunca se fuerza un único
 `length` y `width`.
+
+## Habitación cerrada e inferencias
+
+El backend cierra la habitación (`scanit/shell.py`): las paredes detectadas se cortan en las
+esquinas por intersección de planos y forman un único polígono cerrado, así que `floor-1` y
+`ceiling-1` tienen la forma de ese polígono y comparten sus esquinas con las paredes. Lo que no se
+observó se **infiere** y se marca:
+
+- `surfaces[].inferred = true` (campo opcional; ausente significa observado) en una pared que no se
+  detectó y se añadió para cerrar la habitación, en un suelo que no se detectó (su altura sale de la
+  nube) o en un techo que no se detectó (su altura sale de la parte alta de la nube).
+- `segments[].endpoints` de un `wall_base`: `"corners"` (ambas esquinas son intersecciones de paredes
+  detectadas), `"observed_extent"` (solo la extensión observada, sin esquinas) o `"inferred"` (la pared
+  o una vecina se infirió: la longitud depende de lo supuesto).
+
+Las mediciones sobre superficies o extremos inferidos se publican con confianza baja y un motivo que
+lo indica; nunca figuran como medidas observadas. Los avisos `WALLS_INFERRED`, `WALLS_MERGED`,
+`WALLS_NOT_IN_SHELL`, `CEILING_INFERRED` y `SHELL_NOT_BUILT` (menos de `shell_min_walls` paredes
+útiles: se conserva el comportamiento sin cerrar) acompañan al resultado. `geometry.quality.shell`
+resume cuántas paredes se detectaron, infirieron o fusionaron.
+
+Supuestos de la envolvente: un único polígono simple (sin columnas ni huecos interiores), paredes
+verticales y lados faltantes perpendiculares a las paredes opuestas observadas. Los umbrales son
+`shell_*` en `config.py` y no están calibrados con escaneos reales.
 
 ## Unidad según la escala
 

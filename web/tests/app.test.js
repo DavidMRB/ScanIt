@@ -57,6 +57,39 @@ describe('visor: flujo /models → URL prefirmada → GLB', () => {
     expect(backend.calls.storage.every((c) => c.url.startsWith('https://signed.example/'))).toBe(true);
   });
 
+  it('con estructura y detalle ofrece el interruptor y por defecto muestra solo la estructura', async () => {
+    const { app, root, text } = mount(fakeBackend({ glb: 'room-layers.glb' }));
+    const group = root.querySelector('[data-role="layers"]');
+    expect(group.hidden).toBe(true);
+    await app.load(SCAN_ID);
+    expect(group.hidden).toBe(false);
+    const pressed = () => ['structure', 'detail', 'both'].filter(
+      (name) => root.querySelector(`[data-role="layer-${name}"]`).getAttribute('aria-pressed') === 'true');
+    expect(pressed()).toEqual(['structure']);
+    expect(text('info')).toMatch(/malla \(12 triángulos\)/);
+
+    root.querySelector('[data-role="layer-both"]').click();
+    expect(pressed()).toEqual(['both']);
+    expect(app.viewer.layerView).toBe('both');
+    expect(text('info')).toMatch(/malla \(24 triángulos\)/);       // la fila "Contenido" sigue a la vista
+
+    root.querySelector('[data-role="layer-detail"]').click();
+    expect(pressed()).toEqual(['detail']);
+    expect(app.viewer.layers.structure.visible).toBe(false);
+  });
+
+  it('un modelo de una sola capa no muestra el interruptor, y cargar otro lo oculta', async () => {
+    const backend = fakeBackend({ glb: 'room-layers.glb' });
+    const { app, root } = mount(backend);
+    const group = root.querySelector('[data-role="layers"]');
+    await app.load(SCAN_ID);
+    expect(group.hidden).toBe(false);
+    const single = fakeBackend();
+    app.fetchImpl = single.fetch;
+    await app.load(SCAN_ID);
+    expect(group.hidden).toBe(true);
+  });
+
   it('muestra el método de reconstrucción y el estado de calibración (modelo validado)', async () => {
     const { app, text, root } = mount(fakeBackend());
     await app.load(SCAN_ID);
